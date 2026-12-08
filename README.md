@@ -43,3 +43,10 @@ deal-room user id, `raw` the original words, and `type` is one of:
 
 Investors in the snapshot may also carry `deposit, approval, needLoan, loanOk, cash` so the bot can state the funding status.
 The app side of all this is described in `APP-v84-CONTRACT.md`.
+
+## Unregistered numbers (guests)
+
+With `OPEN_ACCESS` unset (default on), a number that matches no profile is a guest: it may submit a deal or a client
+(the inbox item carries `guestPhone` and the `uid` of the CEO, who reviews it) and search published deals without
+internal scores. Everything else stays with registered team members. Guests are capped at 30 messages a day each
+and 300 a day in total. Set `OPEN_ACCESS=off` to answer registered numbers only.
