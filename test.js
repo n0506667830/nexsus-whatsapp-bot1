@@ -1,0 +1,104 @@
+// Local checks with Green API and Claude replaced by fakes. Run: DATA_DIR=$(mktemp -d) node test.js
+import assert from "node:assert/strict";
+import http from "node:http";
+process.env.GREEN_ID_INSTANCE = "111"; process.env.GREEN_API_URL = "https://example.invalid"; process.env.GREEN_API_TOKEN = "t";
+process.env.WEBHOOK_TOKEN = "hook-secret"; process.env.BRIDGE_TOKEN = "bridge-secret"; process.env.DEBOUNCE_MS = "30"; process.env.CLAUDE_FALLBACKS = "off";
+const s = await import("./server.js");
+const sent = []; s.io.send = async (c, m) => { sent.push([c, m]); };
+s.io.download = async () => Buffer.from("fakejpeg"); s.io.transcribe = async () => "דירה ברחוב הגפן 4 נשר מיליון שקל";
+let script = []; const calls = [];
+s.io.claude = { messages: { create: async (req) => { calls.push(req); return script.shift(); } } };
+const srv = http.createServer(s.handle).listen(0); const base = "http://127.0.0.1:" + srv.address().port;
+const post = (p, b, tok) => fetch(base + p, { method: "POST", headers: { authorization: "Bearer " + tok, "content-type": "application/json" }, body: JSON.stringify(b) });
+const get = (p, tok) => fetch(base + p, { headers: { authorization: "Bearer " + tok } });
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const hook = (phone, messageData, id) => ({ typeWebhook: "incomingMessageReceived", instanceData: { idInstance: 111 }, idMessage: id, senderData: { chatId: phone + "@c.us" }, messageData });
+const text = (t) => ({ typeMessage: "textMessage", textMessageData: { textMessage: t } });
+
+// auth
+assert.equal((await post("/webhook", {}, "wrong")).status, 401);
+assert.equal((await get("/bridge/inbox", "hook-secret")).status, 401);
+assert.equal((await get("/bridge/inbox", "")).status, 401);
+
+// snapshot from the bridge
+const snap = { profiles: [{ uid: "u1", name: "דני", rank: "ברוקר", phone: "050-1112233", mentorId: "u2" }, { uid: "u2", name: "אוהד", rank: "מנטור", phone: "+972 52 2223344" }, { uid: "u3", name: "רון", rank: "ברוקר", phone: "0543334455" }, { uid: "u9", name: "נדב", rank: "מנכ״ל", phone: "0509998877" }],
+  deals: [{ id: "d1", ownerId: "u1", address: "אצ״ל 23", city: "טירת כרמל", price: 1150000, flow: "first", createdAt: Date.now() }, { id: "d2", ownerId: "u3", address: "הנשיא 5", city: "חיפה", price: 900000, watch: true, flow: "first" }, { id: "d3", ownerId: "u3", address: "הרצל 10", city: "חיפה", price: 1300000, review: "pending", flow: "first" }],
+  investors: [{ id: "i1", ownerId: "u1", alias: "משה כ" }, { id: "i2", ownerId: "u3", alias: "יעל ר" }], matches: [{ investorId: "i1", dealIds: ["d1", "d2"] }] };
+assert.equal((await (await post("/bridge/snapshot", snap, "bridge-secret")).json()).brokersWithPhone, 4);
+
+// permissions
+const [u1, u2, u3, u9] = ["972501112233", "972522223344", "972543334455", "972509998877"].map(s.brokerByPhone);
+assert.equal(u1.uid, "u1"); assert.equal(s.brokerByPhone("972500000000"), null);
+assert.deepEqual(s.visibleDeals(u1).map((d) => d.id), ["d1"]);            // own published deal only; not others' watch/pending
+assert.deepEqual(s.visibleDeals(u2).map((d) => d.id), ["d1"]);            // mentor sees team
+assert.deepEqual(s.visibleDeals(u3).map((d) => d.id), ["d1", "d2", "d3"]); // owner sees own drafts + published
+assert.equal(s.visibleDeals(u9).length, 3);                                // management sees all
+assert.deepEqual(s.visibleInvestors(u1).map((i) => i.id), ["i1"]);
+assert.deepEqual(s.visibleInvestors(u2).map((i) => i.id), ["i1"]);
+assert.equal(s.runTool(u1, "find_matches", { investor: "יעל" }, {}).error !== undefined, true);
+assert.deepEqual(s.runTool(u1, "find_matches", { investor: "משה" }, {}).investors[0].deals.map((d) => d.id), ["d1"]); // d2 hidden
+assert.ok(s.runTool(u1, "add_to_deal", { deal_id: "d2", note: "x" }, {}).error);
+assert.ok(s.runTool(u1, "add_to_deal", { deal_id: "d1", stage: "sold" }, {}).error);
+
+// stranger: one notice, no Claude call
+await post("/webhook", hook("972500000000", text("מה יש?"), "s1"), "hook-secret"); await post("/webhook", hook("972500000000", text("הלו"), "s2"), "hook-secret"); await wait(80);
+assert.equal(sent.length, 1); assert.equal(calls.length, 0);
+// groups ignored
+const g = hook("1203630", text("x"), "g1"); g.senderData.chatId = "1203630@g.us"; assert.equal((await (await post("/webhook", g, "hook-secret")).json()).result, "ignored");
+// wrong instance ignored
+const wi = hook("972501112233", text("x"), "w1"); wi.instanceData.idInstance = 999; assert.equal((await (await post("/webhook", wi, "hook-secret")).json()).ignored, true);
+
+// broker: photo + voice note arrive together -> one Claude turn -> deal saved with photo
+sent.length = 0;
+script = [{ stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "save_deal", input: { address: "הגפן 4", city: "נשר", price: 1000000, media_ids: [] } }] }, { stop_reason: "end_turn", content: [{ type: "text", text: "קלטתי: הגפן 4 נשר, 1,000,000 ₪. נכנס לעסקאות בבדיקה." }] }];
+const origCreate = s.io.claude.messages.create;
+s.io.claude.messages.create = async (req) => { const last = req.messages.at(-1); if (last.role === "user" && Array.isArray(last.content) && last.content.some((c) => c.type === "image")) { const id = /תמונה (m_[0-9a-f]+)/.exec(last.content.at(-1).text)[1]; script[0].content[0].input.media_ids = [id, "m_notmine"]; } return origCreate(req); };
+await post("/webhook", hook("972501112233", { typeMessage: "imageMessage", fileMessageData: { downloadUrl: "https://x.invalid/a.jpg", mimeType: "image/jpeg", fileName: "a.jpg", caption: "" } }, "b1"), "hook-secret");
+await post("/webhook", hook("972501112233", { typeMessage: "audioMessage", fileMessageData: { downloadUrl: "https://x.invalid/a.ogg", mimeType: "audio/ogg" } }, "b2"), "hook-secret");
+assert.equal((await (await post("/webhook", hook("972501112233", text("x"), "b2"), "hook-secret")).json()).result, "dup");
+await wait(200);
+assert.equal(calls.length, 2); assert.equal(sent.length, 1); assert.match(sent[0][1], /הגפן 4/); assert.equal(sent[0][0], "972501112233@c.us");
+assert.ok(calls[0].messages[0].content.at(-1).text.includes("תמלול"));
+let inbox = (await (await get("/bridge/inbox", "bridge-secret")).json()).items;
+assert.equal(inbox.length, 1); assert.equal(inbox[0].type, "deal"); assert.equal(inbox[0].uid, "u1"); assert.equal(inbox[0].media.length, 1); assert.match(inbox[0].raw, /הגפן/);
+const mid = inbox[0].media[0].id; assert.equal(await (await get("/bridge/media/" + mid, "bridge-secret")).text(), "fakejpeg");
+assert.equal((await get("/bridge/media/..%2Fstate.json", "bridge-secret")).status, 404);
+
+// correction only by the owner, only while pending
+assert.ok(s.runTool(u3, "update_pending_item", { id: inbox[0].id, fields: { price: 1 } }, {}).error);
+assert.equal(s.runTool(u1, "update_pending_item", { id: inbox[0].id, fields: { price: 1200000, uid: "u9" } }, {}).data.price, 1200000);
+assert.equal(s.state.inbox[0].uid, "u1");
+// ack removes from inbox and deletes the media
+assert.equal((await (await post("/bridge/ack", { results: [{ id: inbox[0].id, ok: true, appId: "dX" }] }, "bridge-secret")).json()).acked, 1);
+assert.equal((await (await get("/bridge/inbox", "bridge-secret")).json()).items.length, 0);
+assert.equal((await get("/bridge/media/" + mid, "bridge-secret")).status, 404);
+assert.ok(s.runTool(u1, "update_pending_item", { id: inbox[0].id, fields: { price: 5 } }, {}).error);
+
+// v84: change requests, investor updates, notify
+assert.ok(s.runTool(u1, "request_deal_change", { deal_id: "d2", price: 1 }, {}).error);
+assert.ok(s.runTool(u1, "request_deal_change", { deal_id: "d1" }, {}).error);
+const ch = s.runTool(u2, "request_deal_change", { deal_id: "d1", price: 1100000, other_fields: { review: "ok", rent: 4000 } }, { chatId: "c" });
+assert.deepEqual(ch.requested, { rent: 4000, price: 1100000 });
+assert.deepEqual(s.runTool(u1, "search_investors", {}, {}).investors.map((i) => i.id), ["i1"]);
+assert.ok(s.runTool(u1, "update_investor", { investor_id: "i2", approval: true }, {}).error);
+const up1 = s.runTool(u1, "update_investor", { investor_id: "i1", approval: true, need_loan: true }, { chatId: "c" });
+assert.match(up1.funding, /בהמתנה עד אישור ההלוואה/); assert.ok(up1.updated.approvalAt);
+const up2 = s.runTool(u1, "update_investor", { investor_id: "i1", approval: true, loan_ok: true, approval_file: "m_notmine" }, { chatId: "c" });
+assert.match(up2.funding, /מוכן/); assert.deepEqual(up2.documents, []);
+assert.deepEqual((await (await get("/bridge/inbox", "bridge-secret")).json()).items.map((x) => x.type), ["deal_change", "investor_update", "investor_update"]);
+sent.length = 0;
+assert.equal((await post("/bridge/notify", { phone: "050-1112233", text: "יש לדני לקוח שמתאים לעסקה שלך." }, "bridge-secret")).status, 200);
+assert.equal(sent[0][0], "972501112233@c.us");
+assert.equal((await post("/bridge/notify", { phone: "0500000000", text: "x" }, "bridge-secret")).status, 400);
+assert.equal((await post("/bridge/notify", { phone: "050-1112233", text: "x" }, "wrong")).status, 401);
+
+// reminder
+assert.ok(s.runTool(u1, "set_reminder", { when: "2020-01-01 10:00", text: "x" }, { chatId: "c" }).error);
+assert.ok(s.runTool(u1, "set_reminder", { when: "2099-01-01 10:00", text: "x" }, { chatId: "c" }).ok);
+s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); assert.match(sent[0][1], /תזכורת/); assert.equal(s.state.reminders.length, 0);
+
+// Claude failure -> broker is told nothing was saved
+s.io.claude.messages.create = async () => { throw new Error("down"); }; sent.length = 0;
+await post("/webhook", hook("972501112233", text("דירה בחיפה"), "f1"), "hook-secret"); await wait(150);
+assert.match(sent[0][1], /תקלה/);
+console.log("all checks passed"); srv.close(); process.exit(0);

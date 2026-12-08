@@ -1,0 +1,45 @@
+# NEXSUS WhatsApp bot
+
+Brokers write to the NEXSUS WhatsApp number (Green API). This server identifies the broker by phone,
+lets Claude understand the message (text, photo, PDF, voice note) and saves the result in an inbox.
+A scheduled Claude task, "the bridge", moves inbox items into the deal room every 15 minutes and
+pushes back a read-only copy of deals, so the bot can answer questions.
+
+The bot only adds items. It never edits or deletes anything in the deal room.
+
+## Run
+
+    npm install
+    cp .env.example .env   # fill in, never commit
+    npm start
+    DATA_DIR=$(mktemp -d) npm test   # local checks, no network
+
+Deploy (Railway): new service from this folder, add a volume mounted at `/data`, set the variables from
+`.env.example`, generate a public domain and put it in `PUBLIC_URL`. On start the server points the
+Green API webhook at `PUBLIC_URL/webhook` with `WEBHOOK_TOKEN` as the authorization token.
+
+## Bridge contract (all calls: `Authorization: Bearer BRIDGE_TOKEN`)
+
+| Call | Purpose |
+| --- | --- |
+| `POST /bridge/snapshot` | `{profiles:[{uid,name,rank,phone,mentorId}], deals:[{id,ownerId,address,city,price,kind,summary,score,flow,watch,incomplete,review,createdAt}], investors:[{id,ownerId,alias}], matches:[{investorId,dealIds}]}`. No money or commission fields. |
+| `GET /bridge/inbox` | Items waiting to enter the deal room. |
+| `GET /bridge/media/:id` | File bytes of an item's photo or document. |
+| `POST /bridge/notify` | `{phone, text}`. Sends a WhatsApp text to a team member (match notifications). Refused for a phone that is not on a profile. |
+| `POST /bridge/ack` | `{results:[{id, ok, appId?, error?}]}`. ok deletes the item's files from this server; not ok tells the broker on WhatsApp. |
+
+Inbox item: `{id, type, uid, chatId, at, raw, data, media:[{id,mime,name,size}]}` where `uid` is the broker's
+deal-room user id, `raw` the original words, and `type` is one of:
+
+- `deal`: data `{address, city, price, rooms, sqm, floor, kind, condition, ownerPhone, notes}`. Write as a quick-intake deal:
+  `incomplete:true, watch:true, review:"pending"` (waits for the mentor, per nadav 2026-12-08), `src:"wa"`, `qText: raw`, `qPhone: ownerPhone`, source WhatsApp, `ownerId: uid`, photos from media.
+- `investor`: data `{name, phone, equity, area, goal, approval, cash, notes}`. Write to `investors` with `alias: name`, `ownerId: uid`, marked as from WhatsApp / under review.
+- `contact`: same data, written to `private/<uid>/contacts`.
+- `deal_patch`: data `{dealId, docType, stage, note}` plus media. Attach photos/documents to that deal or move its stage
+  (never to contract or sold). Apply only if `uid` owns the deal, is its owner's mentor, or is management.
+- `deal_change`: data `{dealId, dealOwner, byName, fields, note}` plus media. Write a doc to `changes` with `status:"pending"`, never to `deals`.
+- `investor_update`: data `{invId, invOwner, fields, docs:{approvalFile|loanFile|idFile: mediaId}, note}`. Apply fields to the investor, merge documents
+  into `fin/{invOwner}/idocs/{invId}` as `{id,name}`, then set `matchReq: Date.now()`.
+
+Investors in the snapshot may also carry `deposit, approval, needLoan, loanOk, cash` so the bot can state the funding status.
+The app side of all this is described in `APP-v84-CONTRACT.md`.
