@@ -40,9 +40,19 @@ assert.deepEqual(s.runTool(u1, "find_matches", { investor: "משה" }, {}).inves
 assert.ok(s.runTool(u1, "add_to_deal", { deal_id: "d2", note: "x" }, {}).error);
 assert.ok(s.runTool(u1, "add_to_deal", { deal_id: "d1", stage: "sold" }, {}).error);
 
-// stranger: one notice, no Claude call
-await post("/webhook", hook("972500000000", text("מה יש?"), "s1"), "hook-secret"); await post("/webhook", hook("972500000000", text("הלו"), "s2"), "hook-secret"); await wait(80);
-assert.equal(sent.length, 1); assert.equal(calls.length, 0);
+// unregistered number = guest: may submit and see published deals only, lands with the CEO
+const gst = s.guestFor("050-0000000");
+assert.equal(gst.uid, "u9"); assert.equal(gst.guest, true);
+assert.deepEqual(s.visibleDeals(gst).map((d) => d.id), ["d1"]); assert.equal(s.visibleInvestors(gst).length, 0);
+assert.ok(s.runTool(gst, "search_investors", { text: "משה" }, {}).error); assert.ok(s.runTool(gst, "find_matches", { investor: "משה" }, {}).error);
+const gd = s.runTool(gst, "search_deals", {}, {}).deals; assert.equal(gd.length, 1); assert.equal(gd[0].score, undefined); assert.equal(gd[0].mine, undefined);
+script = [{ stop_reason: "tool_use", content: [{ type: "tool_use", id: "g1", name: "save_deal", input: { address: "הדקל 1", city: "חיפה" } }] }, { stop_reason: "end_turn", content: [{ type: "text", text: "התקבל" }] }];
+await post("/webhook", hook("972500000000", text("יש לי דירה בהדקל 1 חיפה"), "s1"), "hook-secret"); await wait(150);
+assert.equal(calls.length, 2); assert.equal(calls[0].tools.length, 4); assert.equal(calls[0].system.length, 2); assert.equal(sent.length, 1);
+{ const inbox = (await (await get("/bridge/inbox", "bridge-secret")).json()).items; const it = inbox.find((x) => x.guestPhone === "972500000000"); assert.equal(it.uid, "u9"); assert.equal(it.type, "deal");
+  assert.ok(s.runTool(u9, "update_pending_item", { id: it.id, fields: { price: 1 } }, {}).error); assert.ok(s.runTool(gst, "update_pending_item", { id: it.id, fields: { price: 5 } }, {}).ok);
+  await post("/bridge/ack", { results: [{ id: it.id, ok: true, appId: "x" }] }, "bridge-secret"); }
+calls.length = 0; sent.length = 0;
 // groups ignored
 const g = hook("1203630", text("x"), "g1"); g.senderData.chatId = "1203630@g.us"; assert.equal((await (await post("/webhook", g, "hook-secret")).json()).result, "ignored");
 // wrong instance ignored
@@ -67,7 +77,7 @@ assert.equal((await get("/bridge/media/..%2Fstate.json", "bridge-secret")).statu
 // correction only by the owner, only while pending
 assert.ok(s.runTool(u3, "update_pending_item", { id: inbox[0].id, fields: { price: 1 } }, {}).error);
 assert.equal(s.runTool(u1, "update_pending_item", { id: inbox[0].id, fields: { price: 1200000, uid: "u9" } }, {}).data.price, 1200000);
-assert.equal(s.state.inbox[0].uid, "u1");
+assert.equal(s.state.inbox.find((x) => x.id === inbox[0].id).uid, "u1");
 // ack removes from inbox and deletes the media
 assert.equal((await (await post("/bridge/ack", { results: [{ id: inbox[0].id, ok: true, appId: "dX" }] }, "bridge-secret")).json()).acked, 1);
 assert.equal((await (await get("/bridge/inbox", "bridge-secret")).json()).items.length, 0);

@@ -2,7 +2,7 @@
 
 Brokers write to the NEXSUS WhatsApp number (Green API). This server identifies the broker by phone,
 lets Claude understand the message (text, photo, PDF, voice note) and saves the result in an inbox.
-A scheduled Claude task, "the bridge", moves inbox items into the deal room every 15 minutes and
+A scheduled Claude task, "the bridge", moves inbox items into the deal room once an hour and
 pushes back a read-only copy of deals, so the bot can answer questions.
 
 The bot only adds items. It never edits or deletes anything in the deal room.
@@ -43,3 +43,10 @@ deal-room user id, `raw` the original words, and `type` is one of:
 
 Investors in the snapshot may also carry `deposit, approval, needLoan, loanOk, cash` so the bot can state the funding status.
 The app side of all this is described in `APP-v84-CONTRACT.md`.
+
+## Unregistered numbers (guests)
+
+With `OPEN_ACCESS` unset (default on), a number that matches no profile is a guest: it may submit a deal or a client
+(the inbox item carries `guestPhone` and the `uid` of the CEO, who reviews it) and search published deals without
+internal scores. Everything else stays with registered team members. Guests are capped at 30 messages a day each
+and 300 a day in total. Set `OPEN_ACCESS=off` to answer registered numbers only.
