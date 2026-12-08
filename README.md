@@ -2,7 +2,7 @@
 
 Brokers write to the NEXSUS WhatsApp number (Green API). This server identifies the broker by phone,
 lets Claude understand the message (text, photo, PDF, voice note) and saves the result in an inbox.
-A scheduled Claude task, "the bridge", moves inbox items into the deal room every 15 minutes and
+A scheduled Claude task, "the bridge", moves inbox items into the deal room once an hour and
 pushes back a read-only copy of deals, so the bot can answer questions.
 
 The bot only adds items. It never edits or deletes anything in the deal room.
