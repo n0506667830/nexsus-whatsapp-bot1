@@ -101,6 +101,12 @@ export const TOOLS = [
       kind: { type: "string", enum: ["yield", "ur", "new"], description: "yield = rental yield, ur = urban renewal, new = new build" },
       condition: { type: "string", enum: ["standard", "renovated", "fix"] }, ownerPhone: str("Seller or source phone"), notes: str("Anything else the broker said, in Hebrew"),
       media_ids: { type: "array", items: { type: "string" }, description: "Ids of photos/documents from this chat that belong to this deal" } }) },
+  { name: "save_market_listing", description: "Save a property that is NOT the sender's own deal into the tab 'נכסי מתווכים ושוק חופשי': an outside broker's listing forwarded to the chat, or an ad from Yad2 / Madlan / Facebook (pasted text, screenshot or link). The app builds the business plan, NEXSUS score and target price from it. Needs at least an address or a city. Call once per property.",
+    input_schema: S({ address: str("Street and number"), city: str("City"), price: num("Asking price in ILS"), rooms: num("Rooms"), sqm: num("Built area in sqm"), floor: num("Floor"),
+      source: { type: "string", enum: ["broker", "yad2", "madlan", "facebook", "other"], description: "Where the listing came from" },
+      link: str("URL of the ad, exactly as sent, if any"), broker_name: str("Outside broker's name, if it is a broker's listing"), broker_phone: str("Outside broker's or advertiser's phone"),
+      broker_fee: str("Commission split or fee agreed with the outside broker, as stated"), ad_text: str("The full ad text as received or as read from the screenshot, in Hebrew"), notes: str("Anything else the sender said"),
+      media_ids: { type: "array", items: { type: "string" }, description: "Ids of photos/screenshots from this chat that belong to this listing" } }) },
   { name: "save_client", description: "Open a NEW client card. kind=investor creates an investor card in the guidance process (marked 'בבדיקה' until completed in the app); kind=contact goes to the sender's private contacts for follow-up. Needs a name or alias. For an investor that already exists use update_investor.",
     input_schema: S({ kind: { type: "string", enum: ["investor", "contact"] }, name: str("Name or alias"), phone: str("Client phone"), equity: num("Equity in ILS"),
       area: str("Preferred area"), goal: { type: "string", enum: ["yield", "ur", "new"] }, approval: { type: "boolean", description: "Has mortgage approval in principle" },
@@ -149,6 +155,12 @@ export function runTool(b, name, a, ctx) {
     const it = { id: newId("wa"), type: "deal", uid: b.uid, chatId: ctx.chatId, status: "new", at: Date.now(), raw: ctx.raw, data: { ...a, media_ids: undefined }, media: ownMedia(b, a.media_ids) };
     if (b.guest) { it.guestPhone = b.phone; state.inbox.push(it); return { ok: true, id: it.id, status: "התקבל והועבר לצוות NEXSUS לבדיקה. שום דבר לא מתפרסם לפני אישור." }; }
     state.inbox.push(it); return { ok: true, id: it.id, status: "נשמר כטיוטה למעקב וממתין לאישור המנטור. שום דבר לא מתפרסם. יופיע באפליקציה תוך עד שעה." };
+  }
+  if (name === "save_market_listing") {
+    if (!a.address && !a.city) return { error: "חסרים כתובת או עיר. אם נשלח רק קישור, בקש מהשולח להדביק את טקסט המודעה או צילום מסך שלה." };
+    const link = /^https?:\/\/\S+$/i.test(a.link || "") ? a.link : undefined;
+    const it = { id: newId("wa"), type: "market_deal", uid: b.uid, chatId: ctx.chatId, status: "new", at: Date.now(), raw: a.ad_text || ctx.raw, data: { ...a, link, media_ids: undefined }, media: ownMedia(b, a.media_ids) };
+    state.inbox.push(it); return { ok: true, id: it.id, status: "נשמר לנכסי מתווכים ושוק חופשי. התוכנית העסקית, ציון NEXSUS ומחיר היעד ייבנו באפליקציה תוך עד שעה." };
   }
   if (name === "save_client") {
     if (!a.name) return { error: "חסר שם או כינוי" };
@@ -233,6 +245,7 @@ How to work:
 - When the broker describes a new property, save it with save_deal, then reply with a one-line summary of what you understood and its status. A new deal is always a draft for follow-up ("טיוטה למעקב") that waits for the mentor's approval; nothing is approved automatically and nothing is published. Details like price, rooms, sqm or floor can be added later, so list them as missing instead of holding the save back.
 - When a missing detail changes the action itself, ask one focused question before saving: for example the house number when the street alone could be several properties, which existing deal is meant, or which investor is meant when the name fits more than one.
 - To change the price or business-plan numbers of an existing deal, find it with search_deals and use request_deal_change. It becomes a request that waits for the mentor; say that the current data stays in effect until it is approved.
+- A property that is not the sender's own deal (an outside broker's listing, or an ad from Yad2, Madlan or Facebook, sent as text, screenshot or link) goes to save_market_listing, not save_deal. Copy the ad text into ad_text, keep the link, and put the outside broker's name, phone and agreed fee in their fields. You cannot open links: if only a bare link arrives, ask the sender to paste the ad text or send a screenshot of it, then save it together with the link. If it is unclear whether a property is the sender's own deal or a market listing, ask.
 - A new client: save_client. An investor is someone looking to buy; a contact is anyone else to follow up with.
 - An existing investor (deposit paid, mortgage approval in principle, complementary loan approval, equity): find them with search_investors and use update_investor. Mortgage approval and loan approval are separate; update each only if it was stated, and attach each document to the approval it belongs to. Tell the broker the funding status the tool returns.
 - One message can hold several updates. Handle each with its own tool call on the right record, and summarize all of them in one reply.

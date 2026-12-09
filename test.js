@@ -107,6 +107,12 @@ assert.ok(s.runTool(u1, "set_reminder", { when: "2020-01-01 10:00", text: "x" },
 assert.ok(s.runTool(u1, "set_reminder", { when: "2099-01-01 10:00", text: "x" }, { chatId: "c" }).ok);
 s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); assert.match(sent[0][1], /תזכורת/); assert.equal(s.state.reminders.length, 0);
 
+// market listing: registered only, link kept only if it is a URL
+{ const r = s.runTool(u1, "save_market_listing", { city: "חיפה", address: "הרצל 10", price: 950000, source: "yad2", link: "https://www.yad2.co.il/item/abc", ad_text: "דירת 3 חדרים" }, { chatId: "c", raw: "x" });
+  assert.ok(r.ok); const it = s.state.inbox.find((x) => x.id === r.id); assert.equal(it.type, "market_deal"); assert.equal(it.data.link, "https://www.yad2.co.il/item/abc"); assert.equal(it.raw, "דירת 3 חדרים");
+  const r2 = s.runTool(u1, "save_market_listing", { city: "חיפה", link: "javascript:alert(1)" }, { chatId: "c", raw: "x" }); assert.equal(s.state.inbox.find((x) => x.id === r2.id).data.link, undefined);
+  assert.ok(s.runTool(u1, "save_market_listing", { link: "https://www.yad2.co.il/item/abc" }, { chatId: "c" }).error);
+  assert.ok(s.runTool(s.guestFor("050-0000000"), "save_market_listing", { city: "חיפה" }, { chatId: "c" }).error); }
 // Claude failure -> broker is told nothing was saved
 s.io.claude.messages.create = async () => { throw new Error("down"); }; sent.length = 0;
 await post("/webhook", hook("972501112233", text("דירה בחיפה"), "f1"), "hook-secret"); await wait(150);
