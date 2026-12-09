@@ -50,3 +50,10 @@ With `OPEN_ACCESS` unset (default on), a number that matches no profile is a gue
 (the inbox item carries `guestPhone` and the `uid` of the CEO, who reviews it) and search published deals without
 internal scores. Everything else stays with registered team members. Guests are capped at 30 messages a day each
 and 300 a day in total. Set `OPEN_ACCESS=off` to answer registered numbers only.
+
+## Market listings
+
+`save_market_listing` puts an outside broker's listing or a Yad2 / Madlan / Facebook ad into the inbox as type
+`market_deal` with `data: {address, city, price, rooms, sqm, floor, source, link, broker_name, broker_phone, broker_fee,
+ad_text, notes}`. The bridge writes it to the "נכסי מתווכים ושוק חופשי" tab. The server does not open links: a bare link
+makes the bot ask for the ad text or a screenshot.
