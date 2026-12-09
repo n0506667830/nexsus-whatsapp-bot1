@@ -318,7 +318,7 @@ export function parseWebhook(w) {
 }
 
 // ---------- groups: listen only, never answer ----------
-const normTxt = (x) => String(x || "").replace(/["'״׳`.,\-–]/g, " ").replace(/\s+/g, " ").trim();
+const normTxt = (x) => String(x || "").replace(/["'״׳`.,\-–]/g, " ").replace(/\s+/g, " ").replace(/קרית /g, "קריית ").replace(/טירת הכרמל/g, "טירת כרמל").replace(/ק\s?(מוצקין|ביאליק|ים|חיים|אתא)/g, "קריית $1").trim(); // common spellings of the same place
 export function groupWorthReading(text) { // cheap filter before any model call: long enough, has a number, names a city or neighbourhood that has a compound
   const t = normTxt(text); if (t.length < 25 || !/\d/.test(t) || !(snapshot.compounds || []).length) return false;
   const places = new Set(snapshot.compounds.flatMap((c) => [c.city, c.hood]).map(normTxt).filter((x) => x.length >= 3));
