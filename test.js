@@ -53,8 +53,28 @@ assert.equal(calls.length, 2); assert.equal(calls[0].tools.length, 4); assert.eq
   assert.ok(s.runTool(u9, "update_pending_item", { id: it.id, fields: { price: 1 } }, {}).error); assert.ok(s.runTool(gst, "update_pending_item", { id: it.id, fields: { price: 5 } }, {}).ok);
   await post("/bridge/ack", { results: [{ id: it.id, ok: true, appId: "x" }] }, "bridge-secret"); }
 calls.length = 0; sent.length = 0;
-// groups ignored
-const g = hook("1203630", text("x"), "g1"); g.senderData.chatId = "1203630@g.us"; assert.equal((await (await post("/webhook", g, "hook-secret")).json()).result, "ignored");
+// groups: silent, filtered, matched to a compound, deduped
+{ const gh = (txt, id) => { const g = hook("120363000", text(txt), id); g.senderData = { chatId: "120363000@g.us", chatName: "מתווכי חיפה", sender: "972541234567@c.us", senderName: "יוסי מתווך" }; return g; };
+  const res = async (g) => (await (await post("/webhook", g, "hook-secret")).json()).result;
+  assert.equal(await res(gh("למכירה ברחוב ברנר 12 חיפה 3 חדרים 1,100,000", "g0")), "group-skip"); // no compounds in the snapshot yet
+  await post("/bridge/snapshot", { ...snap, compounds: [{ id: "c1", name: "ברנר 2-18", city: "חיפה", hood: "רמות רמז" }] }, "bridge-secret");
+  assert.equal(await res(gh("בוקר טוב לכולם", "g1")), "group-skip"); assert.equal(await res(gh("למכירה דירה יפה ברעננה 3 חדרים 2,000,000", "g2")), "group-skip");
+  await post("/bridge/snapshot", { ...snap, compounds: [{ id: "c2", name: "x", city: "קריית ים", hood: "" }, { id: "c3", name: "y", city: "טירת הכרמל", hood: "" }] }, "bridge-secret");
+  assert.ok(s.groupWorthReading("למכירה בקרית ים דירת 3 חדרים 900,000")); assert.ok(s.groupWorthReading("למכירה בטירת כרמל דירת 3 חדרים 900,000")); assert.ok(!s.groupWorthReading("למכירה בעכו דירת 3 חדרים 900,000"));
+  await post("/bridge/snapshot", { ...snap, compounds: [{ id: "c1", name: "ברנר 2-18", city: "חיפה", hood: "רמות רמז" }] }, "bridge-secret");
+  const n0 = calls.length, s0 = sent.length;
+  script = [{ stop_reason: "tool_use", content: [{ type: "tool_use", id: "r1", name: "report_listing", input: { is_sale_listing: true, compound_id: "c1", address: "ברנר 12", city: "חיפה", price: 1100000, rooms: 3, contact_phone: "054-1234567" } }] },
+            { stop_reason: "tool_use", content: [{ type: "tool_use", id: "r2", name: "report_listing", input: { is_sale_listing: true, compound_id: "c1", address: "ברנר 12", city: "חיפה", price: 1100000, rooms: 3 } }] },
+            { stop_reason: "tool_use", content: [{ type: "tool_use", id: "r3", name: "report_listing", input: { is_sale_listing: true, compound_id: "", address: "הגפן 1", city: "חיפה" } }] }];
+  assert.equal(await res(gh("למכירה ברחוב ברנר 12 חיפה 3 חדרים 1,100,000 ₪ לפרטים 054-1234567", "g3")), "group-queued");
+  assert.equal(await res(gh("שוב: למכירה ברחוב ברנר 12 חיפה 3 חדרים 1,100,000 ₪", "g4")), "group-queued");
+  assert.equal(await res(gh("למכירה ברחוב הגפן 1 חיפה 4 חדרים 1,500,000 ₪", "g5")), "group-queued"); await wait(120);
+  assert.equal(calls.length - n0, 3); assert.equal(sent.length, s0); // never answers in a group
+  assert.equal(calls.at(-1).tools.length, 1); assert.match(calls.at(-1).system[0].text, /c1 \| ברנר 2-18 \| חיפה/);
+  const hot = s.state.inbox.filter((x) => x.type === "hot_deal"); assert.equal(hot.length, 1);
+  assert.equal(hot[0].uid, "u9"); assert.equal(hot[0].data.compoundId, "c1"); assert.equal(hot[0].data.poster_phone, "0541234567"); assert.equal(hot[0].data.group_name, "מתווכי חיפה"); assert.equal(hot[0].data.poster_name, "יוסי מתווך");
+  await post("/bridge/ack", { results: [{ id: hot[0].id, ok: false, error: "x" }] }, "bridge-secret"); await wait(20); assert.equal(sent.length, s0); // a failed group item is not reported to the group
+  calls.length = 0; sent.length = 0; }
 // wrong instance ignored
 const wi = hook("972501112233", text("x"), "w1"); wi.instanceData.idInstance = 999; assert.equal((await (await post("/webhook", wi, "hook-secret")).json()).ignored, true);
 

@@ -57,3 +57,13 @@ and 300 a day in total. Set `OPEN_ACCESS=off` to answer registered numbers only.
 `market_deal` with `data: {address, city, price, rooms, sqm, floor, source, link, broker_name, broker_phone, broker_fee,
 ad_text, notes}`. The bridge writes it to the "נכסי מתווכים ושוק חופשי" tab. The server does not open links: a bare link
 makes the bot ask for the ad text or a screenshot.
+
+## Brokers' groups (listen only)
+
+When the bot's number is a member of WhatsApp groups, it reads group messages and never writes there (`send` refuses
+any chat that is not private). A message is looked at only if it names a city or neighbourhood that has an
+urban-renewal compound in the snapshot (`compounds: [{id, name, city, hood, streets?}]`, sent by the bridge). A small
+model (`GROUP_MODEL`) then decides whether it is a for-sale listing inside one of the compounds. A match becomes an
+inbox item of type `hot_deal` with `data: {address, city, price, rooms, sqm, floor, notes, compoundId, compoundName,
+poster_name, poster_phone, group_name}`, owned by the CEO. Reposts of the same ad are dropped for 45 days. At most
+400 group messages a day reach the model. `GROUPS=off` turns the feature off.
