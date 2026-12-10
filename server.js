@@ -32,7 +32,7 @@ const CFG = {
 };
 const MGMT = ["מנכ״ל", "סמנכ״ל"];
 const FLOWS = { first: "ראשוני", nego: "משא ומתן", agreed: "סוכם", urgent: "דחוף", progress: "בתהליך", irrelevant: "לא רלוונטי" };
-const MAX_IMG = 5 * 1024 * 1024, MAX_PDF = 12 * 1024 * 1024, MAX_FILE = 25 * 1024 * 1024, MAX_VIDEO = 50 * 1024 * 1024, DAILY_CAP = 300, GUEST_CAP = 30, GUESTS_TOTAL_CAP = 300, GROUP_CAP = 400;
+const MAX_IMG = 5 * 1024 * 1024, MAX_PDF = 12 * 1024 * 1024, MAX_FILE = 25 * 1024 * 1024, MAX_VIDEO = 50 * 1024 * 1024, DAILY_CAP = 300, SEND_CAP = 20, MAX_PDF_STORE = 20 * 1024 * 1024, GUEST_CAP = 30, GUESTS_TOTAL_CAP = 300, GROUP_CAP = 400;
 
 // ---------- storage ----------
 fs.mkdirSync(path.join(CFG.dataDir, "media"), { recursive: true });
@@ -78,16 +78,23 @@ export const io = {
     const r = await fetch(greenPath("sendMessage"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, message }) });
     if (!r.ok) throw new Error("green send " + r.status);
   },
-  async sendFile(chatId, url, fileName, caption) { // a deal's video: fetched from the site's storage (headers come with the snapshot) and uploaded to WhatsApp; private chats only
-    if (!String(chatId).endsWith("@c.us")) throw new Error("refusing to send to a non-private chat");
+  async fetchAsset(url) { // a file from the site's storage; the headers come with the snapshot
     const u = new URL(url); if (u.protocol !== "https:") throw new Error("bad file url");
     const r = await fetch(u, { headers: snapshot.assetHeaders || {} }); if (!r.ok) throw new Error("asset " + r.status);
     if (+r.headers.get("content-length") > MAX_VIDEO) throw new Error("too_big");
     const buf = Buffer.from(await r.arrayBuffer()); if (buf.length > MAX_VIDEO) throw new Error("too_big");
+    return { buf, mime: r.headers.get("content-type") || "application/octet-stream" };
+  },
+  async sendUpload(chatId, buf, mime, fileName, caption) { // private chats only, like send()
+    if (!String(chatId).endsWith("@c.us")) throw new Error("refusing to send to a non-private chat");
     const fd = new FormData(); fd.append("chatId", chatId); fd.append("fileName", fileName); if (caption) fd.append("caption", caption);
-    fd.append("file", new Blob([buf], { type: r.headers.get("content-type") || "video/mp4" }), fileName);
+    fd.append("file", new Blob([buf], { type: mime }), fileName);
     const g = await fetch(`${CFG.greenMedia}/waInstance${CFG.greenId}/sendFileByUpload/${CFG.greenToken}`, { method: "POST", body: fd });
     if (!g.ok) throw new Error("green upload " + g.status);
+  },
+  async sendFile(chatId, url, fileName, caption) { // a deal's video or document: fetched from the site's storage and uploaded to WhatsApp
+    if (!String(chatId).endsWith("@c.us")) throw new Error("refusing to send to a non-private chat");
+    const f = await io.fetchAsset(url); await io.sendUpload(chatId, f.buf, /octet-stream/.test(f.mime) && /\.mp4$/i.test(fileName) ? "video/mp4" : f.mime, fileName, caption);
   },
   async download(url, max = MAX_FILE) {
     const u = new URL(url);
@@ -115,7 +122,8 @@ export const TOOLS = [
   { name: "save_deal", description: "Save a new property deal as a draft ('טיוטה למעקב') owned by the sender. It is not published and waits for the mentor's approval in the app. Needs at least an address or a city. Call once per property.",
     input_schema: S({ address: str("Street and number"), city: str("City"), price: num("Asking price in ILS"), rooms: num("Rooms"), sqm: num("Built area in sqm"), floor: num("Floor"),
       kind: { type: "string", enum: ["yield", "ur", "new"], description: "yield = rental yield, ur = urban renewal, new = new build" },
-      condition: { type: "string", enum: ["standard", "renovated", "fix"] }, ownerPhone: str("Seller or source phone"), notes: str("Anything else the broker said, in Hebrew"),
+      condition: { type: "string", enum: ["standard", "renovated", "fix"] }, ownerPhone: str("Seller or source phone"), contact_name: str("Name of the seller, owner or source contact (internal, never shown to clients)"), rent: num("Current or expected monthly rent in ILS"), broker_fee: num("Brokerage fee in ILS, if stated"), exit_price: num("Expected sale price in ILS, if stated"), exit_months: num("Months until that sale"),
+      notes: str("Facts about the property only, in Hebrew. This text is shown to clients in the business plan, so no names, phones, fees or internal remarks here"),
       media_ids: { type: "array", items: { type: "string" }, description: "Ids of photos/videos/documents from this chat that belong to this deal" } }) },
   { name: "save_market_listing", description: "Save a property that is NOT the sender's own deal into the tab 'נכסי מתווכים ושוק חופשי': an outside broker's listing forwarded to the chat, or an ad from Yad2 / Madlan / Facebook (pasted text, screenshot or link). The app builds the business plan, NEXSUS score and target price from it. Needs at least an address or a city. Call once per property.",
     input_schema: S({ address: str("Street and number"), city: str("City"), price: num("Asking price in ILS"), rooms: num("Rooms"), sqm: num("Built area in sqm"), floor: num("Floor"),
@@ -148,6 +156,10 @@ export const TOOLS = [
     input_schema: S({ text: str("Words in address/summary"), city: str("City"), max_price: num("Max price ILS"), since_days: num("Only deals added in the last N days"), mine: { type: "boolean", description: "Only the sender's own deals" } }) },
   { name: "send_deal_video", description: "Send the apartment video(s) of a deal from search_deals to this chat, as WhatsApp video messages the sender can watch and forward (also to people outside the office). Works only for a deal whose search result shows videos > 0.",
     input_schema: S({ deal_id: str("Deal id from search_deals") }, ["deal_id"]) },
+  { name: "send_deal", description: "Send a deal straight to one person on WhatsApp, in the sender's name: a short intro, the PDF of the business plan and analysis (photos inside), and the deal's videos; property documents only when the sender asked for them. Use when the sender says to send a deal to someone. The recipient's phone must come from the sender: a number they typed or a WhatsApp contact card they shared in this chat. Never guess a number.",
+    input_schema: S({ deal_id: str("Deal id from search_deals"), to_phone: str("Recipient's phone number"), to_name: str("Recipient's first name, for the greeting"), with_documents: { type: "boolean", description: "Also send the property documents (tabu, lease and so on). Only when the sender explicitly asked for documents." } }, ["deal_id", "to_phone"]) },
+  { name: "send_room_link", description: "Send one person a view-only WhatsApp link to the sender's personal deal room (the deals marked visible to outsiders; they can download each plan as a PDF there). Same rule for the recipient's phone as send_deal.",
+    input_schema: S({ to_phone: str("Recipient's phone number"), to_name: str("Recipient's first name, for the greeting") }, ["to_phone"]) },
   { name: "find_matches", description: "Deals that match one of the sender's investors, from the deal room's own matching engine.",
     input_schema: S({ investor: str("Investor alias or part of it") }, ["investor"]) },
   { name: "list_my_whatsapp_items", description: "What the sender saved through WhatsApp recently and whether it already entered the deal room.", input_schema: S({}) },
@@ -249,6 +261,32 @@ export function runTool(b, name, a, ctx) {
     chains.set("file:" + ctx.chatId, run);
     return { ok: true, sending: vids.length, note: "הסרטון נשלח לצ׳אט הזה בהודעה נפרדת ואפשר להעביר אותו הלאה." };
   }
+  if (name === "send_deal" || name === "send_room_link") {
+    if (b.guest) return { error: "שליחה לאנשים אחרים פתוחה רק לצוות הרשום" };
+    const to = normPhone(a.to_phone); if (!/^9725\d{8}$/.test(to) && !/^[1-9]\d{9,13}$/.test(to)) return { error: "חסר מספר טלפון תקין של הנמען. בקש מהשולח מספר או שישתף כרטיס איש קשר." };
+    const u = (state.usage["send" + b.uid] ||= { day: "", n: 0 }); if (u.day !== dayKey()) { u.day = dayKey(); u.n = 0; }
+    if (u.n >= SEND_CAP) return { error: `הגעת למכסה של ${SEND_CAP} שליחות ביום. נמשיך מחר.` };
+    const chat = to + "@c.us", hi = `שלום${a.to_name ? " " + String(a.to_name).slice(0, 40) : ""},`, sign = `${b.name}${b.phone ? " · " + b.phone : ""}\nNexus World`;
+    const fail = (e) => { console.error(name, e.message); io.send(ctx.chatId, "השליחה לנמען נכשלה באמצע. כדאי לבדוק שהמספר נכון ושיש לו וואטסאפ.").catch(() => {}); };
+    if (name === "send_room_link") {
+      const me = snapshot.profiles.find((x) => x.uid === b.uid); if (!me?.room) return { error: "עדיין אין לך קישור לחדר עסקאות. פותחים אותו בפרופיל באפליקציה." };
+      u.n++; save();
+      io.send(chat, `${hi}\nזה חדר העסקאות שלי, עם העסקאות הפתוחות כרגע. אפשר לצפות בכל עסקה ולהוריד את התוכנית העסקית כ־PDF:\n${me.room}\n\n${sign}`).catch(fail);
+      return { ok: true, sent_to: to, what: "קישור לחדר העסקאות" };
+    }
+    const d = visibleDeals(b).find((x) => x.id === a.deal_id); if (!d) return { error: "לא נמצאה עסקה כזו ברשימה שמותר לך לראות" };
+    const pdf = path.join(CFG.dataDir, "pdf", d.id + ".pdf"); if (!fs.existsSync(pdf)) return { error: "ה־PDF של העסקה הזו עדיין לא מוכן. הוא נבנה תוך עד שעה מרגע שהעסקה נכנסה או עודכנה." };
+    const title = [d.address, d.city].filter(Boolean).join(", "), vids = (d.videos || []).slice(0, 3), docs = a.with_documents ? (d.docFiles || []).slice(0, 8) : [];
+    u.n++; save();
+    const run = (chains.get("file:" + chat) || Promise.resolve()).then(async () => {
+      await io.send(chat, `${hi}\nמצורפים פרטי העסקה ב${title}: תוכנית עסקית ואנליזה${vids.length ? ", וסרטון של הנכס" : ""}${docs.length ? ", ומסמכי הנכס" : ""}.\nלכל שאלה אני זמין.\n\n${sign}`);
+      await io.sendUpload(chat, fs.readFileSync(pdf), "application/pdf", `${title || "עסקה"} - תוכנית עסקית ואנליזה.pdf`, "");
+      for (const [i, v] of vids.entries()) await io.sendFile(chat, v.url, v.name || `video-${i + 1}.mp4`, title);
+      for (const f of docs) await io.sendFile(chat, f.url, f.name || "מסמך", "");
+    }).catch(fail);
+    chains.set("file:" + chat, run);
+    return { ok: true, sent_to: to, deal: title, sent: ["תוכנית עסקית ואנליזה (PDF)", ...(vids.length ? [`${vids.length} סרטונים`] : []), ...(docs.length ? [`${docs.length} מסמכים`] : [])], note: (d.incomplete || (d.review || "ok") !== "ok") ? "שים לב: העסקה עדיין טיוטה שלא אושרה." : undefined };
+  }
   if (name === "find_matches") {
     const q = (a.investor || "").trim(), inv = visibleInvestors(b).filter((i) => (i.alias || "").includes(q));
     if (!inv.length) return { error: "לא נמצא משקיע כזה ברשימה שלך" };
@@ -278,7 +316,8 @@ How to work:
 - An existing investor (deposit paid, mortgage approval in principle, complementary loan approval, equity): find them with search_investors and use update_investor. Mortgage approval and loan approval are separate; update each only if it was stated, and attach each document to the approval it belongs to. Tell the broker the funding status the tool returns.
 - One message can hold several updates. Handle each with its own tool call on the right record, and summarize all of them in one reply.
 - If the next message corrects or completes something you just saved, use update_pending_item with the id you got back. Do not create a duplicate.
-- Photos, videos and documents arrive as files with ids like m_ab12cd. Attach them to the item they belong to (a video of an apartment goes on its deal like a photo; on an existing deal use add_to_deal with doc_type "video"). When someone asks to see or get the video of a deal, use send_deal_video. If files arrive with no explanation and nothing was saved in the last few messages, ask which deal they belong to. For a document, say what kind it looks like (נסח טאבו, חוזה שכירות, ארנונה and so on) and set doc_type accordingly.
+- Photos, videos and documents arrive as files with ids like m_ab12cd. Attach them to the item they belong to (a video of an apartment goes on its deal like a photo; on an existing deal use add_to_deal with doc_type "video"). When someone asks to see or get the video of a deal, use send_deal_video.
+- "Send X the deal at …" means send_deal; "send X a link to my deal room" means send_room_link. The recipient is one person per call and needs a phone number: use a number the sender typed or a contact card they shared in this chat (it appears as [כרטיס איש קשר ששותף: name, טלפון …]). You cannot see the sender's phone contacts, so if you only have a name, ask them to share the contact card or type the number. Send at once when the deal and the number are clear, then say exactly what was sent and to which number. If files arrive with no explanation and nothing was saved in the last few messages, ask which deal they belong to. For a document, say what kind it looks like (נסח טאבו, חוזה שכירות, ארנונה and so on) and set doc_type accordingly.
 - End every action with a short line saying what was saved and its status, using the status the tool returned.
 - For questions about deals, use search_deals or find_matches and answer only from the results. The data is a copy that refreshes about once an hour; mention that only if it matters.
 - You can only show what the tools return for this broker. Never guess numbers, and never discuss commissions, company money or other brokers' clients. If asked, say this is available in the app.
@@ -335,6 +374,7 @@ export function parseWebhook(w) {
   if (group) { m.group = true; m.groupName = w.senderData?.chatName || ""; m.senderName = w.senderData?.senderName || ""; }
   if (t === "textMessage") m.text = md.textMessageData?.textMessage || "";
   else if (t === "extendedTextMessage" || t === "quotedMessage") m.text = md.extendedTextMessageData?.text || "";
+  else if (t === "contactMessage") { const c = md.contactMessage || {}, tel = (String(c.vcard || "").match(/TEL[^:\n]*:([+\d\s().-]+)/i) || [])[1] || ""; m.text = `[כרטיס איש קשר ששותף: ${String(c.displayName || "").slice(0, 60)}, טלפון ${digits(tel) ? "+" + normPhone(tel) : "לא ידוע"}]`; }
   else if (["imageMessage", "documentMessage", "audioMessage", "videoMessage"].includes(t)) { const f = md.fileMessageData || {}; m.text = f.caption || ""; m.file = { url: f.downloadUrl, name: f.fileName || "", mime: f.mimeType || "" }; }
   else if (t === "locationMessage") { const l = md.locationMessageData || {}; m.text = `מיקום: ${l.nameLocation || ""} ${l.address || ""} (${l.latitude}, ${l.longitude})`; }
   else if (t === "contactMessage") { const c = md.contactMessageData || {}; m.text = `איש קשר: ${c.displayName || ""}\n${c.vcard || ""}`.slice(0, 800); }
@@ -475,6 +515,12 @@ export async function handle(req, res) {
           if (r.ok) { it.status = "done"; it.appId = r.appId || ""; for (const id of it.media) { delete state.media[id]; fs.rmSync(path.join(CFG.dataDir, "media", id), { force: true }); } }
           else { it.status = "failed"; it.error = String(r.error || "").slice(0, 200); if (String(it.chatId).endsWith("@c.us")) io.send(it.chatId, `לא הצלחתי להכניס לאפליקציה את "${it.data.address || it.data.name || "הפריט"}". אפשר להזין אותו ישירות באפליקציה.`).catch(() => {}); } }
         save(); return json(res, 200, { acked: n });
+      }
+      const pm = p.match(/^\/bridge\/pdf\/([A-Za-z0-9_-]{1,80})$/); // the bridge keeps each deal's plan + analysis PDF here, ready to send
+      if (pm && req.method === "POST") {
+        const chunks = []; let n = 0; for await (const c of req) { n += c.length; if (n > MAX_PDF_STORE) return json(res, 413, { error: "too big" }); chunks.push(c); }
+        const buf = Buffer.concat(chunks); if (buf.subarray(0, 5).toString() !== "%PDF-") return json(res, 400, { error: "not a pdf" });
+        fs.mkdirSync(path.join(CFG.dataDir, "pdf"), { recursive: true }); fs.writeFileSync(path.join(CFG.dataDir, "pdf", pm[1] + ".pdf"), buf); return json(res, 200, { ok: true, bytes: buf.length });
       }
       if (p === "/bridge/notify" && req.method === "POST") { // match notifications written by the app; one call per side
         const { phone, text } = await body(req), to = normPhone(phone);

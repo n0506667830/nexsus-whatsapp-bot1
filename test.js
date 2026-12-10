@@ -45,6 +45,27 @@ const gst = s.guestFor("050-0000000");
 assert.equal(gst.uid, "u9"); assert.equal(gst.guest, true);
 assert.deepEqual(s.visibleDeals(gst).map((d) => d.id), ["d1"]); assert.equal(s.visibleInvestors(gst).length, 0);
 assert.ok(s.runTool(gst, "search_investors", { text: "משה" }, {}).error); assert.ok(s.runTool(gst, "find_matches", { investor: "משה" }, {}).error);
+// send a deal or a room link to an outside number: registered team only, real number only, PDF must exist, daily cap
+{ const u1 = s.brokerByPhone("050-1112233"), ups = [], ctx = { chatId: "972501112233@c.us" }, n0 = sent.length;
+  const realUp = s.io.sendUpload, realFile = s.io.sendFile; s.io.sendUpload = async (...x) => { ups.push(x); }; const files = []; s.io.sendFile = async (...x) => { files.push(x); };
+  assert.ok(s.runTool(gst, "send_deal", { deal_id: "d1", to_phone: "0521234567" }, ctx).error);
+  assert.ok(s.runTool(u1, "send_deal", { deal_id: "d1", to_phone: "תידר" }, ctx).error);
+  assert.match(s.runTool(u1, "send_deal", { deal_id: "d1", to_phone: "0521234567" }, ctx).error, /PDF/);
+  assert.equal((await fetch(base + "/bridge/pdf/d1", { method: "POST", headers: { authorization: "Bearer bridge-secret" }, body: "not a pdf" })).status, 400);
+  assert.equal((await fetch(base + "/bridge/pdf/d1", { method: "POST", headers: { authorization: "Bearer bridge-secret" }, body: "%PDF-1.4 fake" })).status, 200);
+  const d1 = s.visibleDeals(u1).find((x) => x.id === "d1"); d1.videos = [{ url: "https://x.example/v.mp4", name: "v.mp4" }]; d1.docFiles = [{ url: "https://x.example/t.pdf", name: "נסח.pdf" }];
+  const r = s.runTool(u1, "send_deal", { deal_id: "d1", to_phone: "052-1234567", to_name: "תידר" }, ctx); assert.equal(r.sent_to, "972521234567"); assert.equal(r.sent.length, 2); await wait(30);
+  assert.equal(sent.length, n0 + 1); assert.equal(sent.at(-1)[0], "972521234567@c.us"); assert.match(sent.at(-1)[1], /שלום תידר/); assert.match(sent.at(-1)[1], /דני/); assert.doesNotMatch(sent.at(-1)[1], /אוהד|u1/);
+  assert.equal(ups.length, 1); assert.equal(ups[0][0], "972521234567@c.us"); assert.equal(ups[0][2], "application/pdf"); assert.equal(files.length, 1); // video yes, documents only on request
+  assert.equal(s.runTool(u1, "send_deal", { deal_id: "d1", to_phone: "0521234567", with_documents: true }, ctx).sent.length, 3); await wait(30); assert.equal(files.length, 3);
+  assert.ok(s.runTool(u1, "send_deal", { deal_id: "d3", to_phone: "0521234567" }, ctx).error); // someone else's unapproved deal
+  assert.ok(s.runTool(u1, "send_room_link", { to_phone: "0521234567" }, ctx).error); u1.room = "https://site.example/#s-abc";
+  assert.ok(s.runTool(u1, "send_room_link", { to_phone: "0521234567", to_name: "תידר" }, ctx).ok); await wait(20); assert.match(sent.at(-1)[1], /site\.example\/#s-abc/);
+  for (let i = 0; i < 20; i++) s.runTool(u1, "send_room_link", { to_phone: "0521234567" }, ctx); assert.match(s.runTool(u1, "send_room_link", { to_phone: "0521234567" }, ctx).error, /מכסה/);
+  await wait(30); delete d1.videos; delete d1.docFiles; delete u1.room; sent.length = n0; s.io.sendUpload = realUp; s.io.sendFile = realFile; }
+// a shared contact card reaches the model as text with the number
+{ const c = s.parseWebhook(hook("972501112233", { typeMessage: "contactMessage", contactMessage: { displayName: "תידר כהן", vcard: "BEGIN:VCARD\nFN:תידר כהן\nTEL;type=CELL;waid=972521234567:+972 52-123-4567\nEND:VCARD" } }, "c1"));
+  assert.match(c.text, /תידר כהן, טלפון \+972521234567/); }
 // videos: a guest may get the video of a published deal; the caption has the property only; never to a group
 { const realFetch = globalThis.fetch, seen = []; // the real sendFile: fetches the asset with the snapshot's headers, uploads it to the media host, refuses groups
   globalThis.fetch = async (u, o = {}) => { seen.push([String(u), o]); return String(u).includes("/storage/") ? new Response(Buffer.from("vid"), { headers: { "content-type": "video/mp4" } }) : new Response("{}"); };
