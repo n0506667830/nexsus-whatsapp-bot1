@@ -45,11 +45,20 @@ const gst = s.guestFor("050-0000000");
 assert.equal(gst.uid, "u9"); assert.equal(gst.guest, true);
 assert.deepEqual(s.visibleDeals(gst).map((d) => d.id), ["d1"]); assert.equal(s.visibleInvestors(gst).length, 0);
 assert.ok(s.runTool(gst, "search_investors", { text: "משה" }, {}).error); assert.ok(s.runTool(gst, "find_matches", { investor: "משה" }, {}).error);
+// videos: a guest may get the video of a published deal; the caption has the property only; never to a group
+{ const files = []; s.io.sendFile = async (...x) => { files.push(x); };
+  assert.ok(s.runTool(gst, "send_deal_video", { deal_id: "d1" }, { chatId: "972500000000@c.us" }).error); // no video yet
+  const d1 = s.visibleDeals(gst)[0]; d1.videos = [{ url: "https://x.example/v.mp4", name: "v.mp4" }, { url: "ftp://bad", name: "b" }];
+  assert.equal(s.runTool(gst, "search_deals", {}, {}).deals[0].videos, 2);
+  assert.equal(s.runTool(gst, "send_deal_video", { deal_id: "d1" }, { chatId: "972500000000@c.us" }).sending, 1); await wait(20);
+  assert.deepEqual(files, [["972500000000@c.us", "https://x.example/v.mp4", "v.mp4", "אצ״ל 23, טירת כרמל"]]);
+  assert.ok(s.runTool(gst, "send_deal_video", { deal_id: "d2" }, { chatId: "972500000000@c.us" }).error); // not visible to a guest
+  delete d1.videos; }
 const gd = s.runTool(gst, "search_deals", {}, {}).deals; assert.equal(gd.length, 1); assert.equal(gd[0].score, undefined); assert.equal(gd[0].ownerId, undefined); assert.equal(gd[0].mine, undefined);
 assert.deepEqual(s.dealScores({ scores: { ur: 38, pr: 100, cf: 73, plus: true, cfPlus: false } }), { "התחדשות עירונית": 38, "רווח": "100+", "תזרים": 73 }); assert.equal(s.dealScores({}), undefined);
 script = [{ stop_reason: "tool_use", content: [{ type: "tool_use", id: "g1", name: "save_deal", input: { address: "הדקל 1", city: "חיפה" } }] }, { stop_reason: "end_turn", content: [{ type: "text", text: "התקבל" }] }];
 await post("/webhook", hook("972500000000", text("יש לי דירה בהדקל 1 חיפה"), "s1"), "hook-secret"); await wait(150);
-assert.equal(calls.length, 2); assert.equal(calls[0].tools.length, 4); assert.equal(calls[0].system.length, 2); assert.equal(sent.length, 1);
+assert.equal(calls.length, 2); assert.equal(calls[0].tools.length, 5); assert.equal(calls[0].system.length, 2); assert.equal(sent.length, 1);
 { const inbox = (await (await get("/bridge/inbox", "bridge-secret")).json()).items; const it = inbox.find((x) => x.guestPhone === "972500000000"); assert.equal(it.uid, "u9"); assert.equal(it.type, "deal");
   assert.ok(s.runTool(u9, "update_pending_item", { id: it.id, fields: { price: 1 } }, {}).error); assert.ok(s.runTool(gst, "update_pending_item", { id: it.id, fields: { price: 5 } }, {}).ok);
   await post("/bridge/ack", { results: [{ id: it.id, ok: true, appId: "x" }] }, "bridge-secret"); }
