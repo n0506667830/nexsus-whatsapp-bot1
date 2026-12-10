@@ -151,6 +151,9 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
   const r2 = s.runTool(u1, "save_market_listing", { city: "חיפה", link: "javascript:alert(1)" }, { chatId: "c", raw: "x" }); assert.equal(s.state.inbox.find((x) => x.id === r2.id).data.link, undefined);
   assert.ok(s.runTool(u1, "save_market_listing", { link: "https://www.yad2.co.il/item/abc" }, { chatId: "c" }).error);
   assert.ok(s.runTool(s.guestFor("050-0000000"), "save_market_listing", { city: "חיפה" }, { chatId: "c" }).error); }
+// link preview from WhatsApp is passed on to the model
+{ const pm = s.parseWebhook(hook("972501112233", { typeMessage: "extendedTextMessage", extendedTextMessageData: { text: "https://www.yad2.co.il/item/abc", title: "דירה 3 חדרים בחיפה", description: "1,250,000 ₪" } }, "lp1"));
+  assert.match(pm.text, /תצוגה מקדימה של הקישור: דירה 3 חדרים בחיפה \| 1,250,000/); }
 // Claude failure -> broker is told nothing was saved
 s.io.claude.messages.create = async () => { throw new Error("down"); }; sent.length = 0;
 await post("/webhook", hook("972501112233", text("דירה בחיפה"), "f1"), "hook-secret"); await wait(150);
