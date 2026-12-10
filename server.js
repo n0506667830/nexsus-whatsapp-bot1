@@ -131,7 +131,7 @@ export const TOOLS = [
       need_loan: { type: "boolean", description: "The investor also needs a complementary loan" }, loan_ok: { type: "boolean", description: "Complementary loan approved in principle" }, loan_date: str("YYYY-MM-DD"), loan_amount: num("ILS"), loan_bank: str("Bank"), loan_years: num("Years"), loan_monthly: num("Monthly repayment ILS"),
       equity: num("Available equity ILS"), note: str("Anything else said about the funding, in Hebrew"),
       approval_file: str("Media id of the mortgage approval document"), loan_file: str("Media id of the loan approval document"), id_file: str("Media id of the ID photo") }, ["investor_id"]) },
-  { name: "search_deals", description: "Search deals the sender is allowed to see. Returns at most 8, newest first.",
+  { name: "search_deals", description: "Search deals the sender is allowed to see. Returns at most 8, newest first. Each deal may carry `scores`: three separate NEXSUS scores out of 100 (התחדשות עירונית, רווח, תזרים); when you mention a score, give all three that exist, each by name, never a single combined score.",
     input_schema: S({ text: str("Words in address/summary"), city: str("City"), max_price: num("Max price ILS"), since_days: num("Only deals added in the last N days"), mine: { type: "boolean", description: "Only the sender's own deals" } }) },
   { name: "find_matches", description: "Deals that match one of the sender's investors, from the deal room's own matching engine.",
     input_schema: S({ investor: str("Investor alias or part of it") }, ["investor"]) },
@@ -140,7 +140,9 @@ export const TOOLS = [
     input_schema: S({ when: str("Local time, format YYYY-MM-DD HH:MM"), text: str("Reminder text in Hebrew") }, ["when", "text"]) },
 ];
 
-const dealLine = (d) => ({ id: d.id, address: d.address, city: d.city, price: d.price, kind: d.kind, summary: d.summary, score: d.score, stage: FLOWS[d.flow] || d.flow, status: d.incomplete ? "בבדיקה" : d.watch ? "במעקב" : "פורסם", mine: undefined });
+const scoreTxt = (v, plus) => (v == null ? undefined : plus ? "100+" : v); // the app's three scores, 0-100 each; "100+" = its plus badge
+export const dealScores = (d) => (d.scores ? { "התחדשות עירונית": scoreTxt(d.scores.ur), "רווח": scoreTxt(d.scores.pr, d.scores.plus), "תזרים": scoreTxt(d.scores.cf, d.scores.cfPlus) } : undefined);
+const dealLine = (d) => ({ id: d.id, address: d.address, city: d.city, price: d.price, kind: d.kind, summary: d.summary, scores: dealScores(d), stage: FLOWS[d.flow] || d.flow, status: d.incomplete ? "בבדיקה" : d.watch ? "במעקב" : "פורסם", mine: undefined });
 function localToUtc(s) { // "YYYY-MM-DD HH:MM" in Asia/Jerusalem -> epoch ms
   const m = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/.exec(s || ""); if (!m) return NaN;
   const guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
@@ -222,7 +224,7 @@ export function runTool(b, name, a, ctx) {
     const t = (a.text || "").trim(), c = (a.city || "").trim(), since = a.since_days ? Date.now() - a.since_days * 864e5 : 0;
     const out = visibleDeals(b).filter((d) => (!a.mine || (!b.guest && d.ownerId === b.uid)) && (!c || (d.city || "").includes(c)) && (!t || ((d.address || "") + " " + (d.summary || "") + " " + (d.city || "")).includes(t))
       && (!a.max_price || (d.price && d.price <= a.max_price)) && (!since || (d.createdAt || 0) >= since)).sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
-    return { total: out.length, snapshot_age_minutes: snapshot.at ? Math.round((Date.now() - snapshot.at) / 6e4) : null, deals: out.slice(0, 8).map((d) => (b.guest ? { ...dealLine(d), score: undefined, ownerId: undefined, owner: undefined } : { ...dealLine(d), mine: d.ownerId === b.uid })) };
+    return { total: out.length, snapshot_age_minutes: snapshot.at ? Math.round((Date.now() - snapshot.at) / 6e4) : null, deals: out.slice(0, 8).map((d) => (b.guest ? { ...dealLine(d), ownerId: undefined, owner: undefined } : { ...dealLine(d), mine: d.ownerId === b.uid })) };
   }
   if (name === "find_matches") {
     const q = (a.investor || "").trim(), inv = visibleInvestors(b).filter((i) => (i.alias || "").includes(q));
@@ -263,7 +265,7 @@ How to work:
 
 const GUEST_SYSTEM = `The sender of this conversation is NOT a registered team member; their number is not in the app. Treat them as an outside contact (a property owner, an agent, a potential client or a new team member who has not registered yet).
 - They may send a property (save_deal) or their own or a client's details (save_client); it goes to the NEXSUS office for review. Tell them the office received it, using the status the tool returned.
-- They may ask about available deals: use search_deals and share only what it returns (address, city, price, type, short summary). Never mention internal scores, owners, brokers' names or phones, investors, clients, matches or anything about the office's money.
+- They may ask about available deals: use search_deals and share only what it returns (address, city, price, type, short summary and the three NEXSUS scores). Never mention owners, brokers' names or phones, investors, clients, matches or anything about the office's money.
 - Anything else (updating existing deals or clients, matches, reminders, their items list) is for registered team members: say that team members get full access by adding their phone number to their profile in the app.`;
 async function callClaude(messages, b) {
   const g = b && b.guest;
