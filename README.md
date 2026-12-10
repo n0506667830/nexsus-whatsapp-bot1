@@ -23,6 +23,7 @@ Green API webhook at `PUBLIC_URL/webhook` with `WEBHOOK_TOKEN` as the authorizat
 | Call | Purpose |
 | --- | --- |
 | `POST /bridge/snapshot` | `{profiles:[{uid,name,rank,phone,mentorId}], deals:[{id,ownerId,address,city,price,kind,summary,score,scores:{ur,pr,cf,plus,cfPlus},videos:[{url,name}],flow,watch,incomplete,review,createdAt}], investors:[{id,ownerId,alias}], matches:[{investorId,dealIds}], assetHeaders?:{…}}`. `assetHeaders` are sent when the server downloads a deal video from `videos[].url` to pass it on over WhatsApp. No money or commission fields. |
+| `GET /bridge/diag` | Last 80 events since the restart (tool calls and failures, no message bodies) and counters of group messages skipped, queued and capped. |
 | `GET /bridge/inbox` | Items waiting to enter the deal room. |
 | `GET /bridge/media/:id` | File bytes of an item's photo, video (up to 50 MB) or document. |
 | `POST /bridge/pdf/:dealId` | Raw PDF body: the deal's business plan + analysis, kept on the server so `send_deal` can pass it on. Snapshot extras used by sending: `profiles[].room` (deal-room link), `deals[].videos`, `deals[].docFiles` (`[{url,name}]`). |

@@ -87,10 +87,13 @@ export const io = {
   },
   async sendUpload(chatId, buf, mime, fileName, caption) { // private chats only, like send()
     if (!String(chatId).endsWith("@c.us")) throw new Error("refusing to send to a non-private chat");
-    const fd = new FormData(); fd.append("chatId", chatId); fd.append("fileName", fileName); if (caption) fd.append("caption", caption);
-    fd.append("file", new Blob([buf], { type: mime }), fileName);
-    const g = await fetch(`${CFG.greenMedia}/waInstance${CFG.greenId}/sendFileByUpload/${CFG.greenToken}`, { method: "POST", body: fd });
-    if (!g.ok) throw new Error("green upload " + g.status);
+    const mk = () => { const fd = new FormData(); fd.append("chatId", chatId); fd.append("fileName", fileName); if (caption) fd.append("caption", caption); fd.append("file", new Blob([buf], { type: mime }), fileName); return fd; };
+    let err = ""; // the media host first, then the API host, which also takes uploads
+    for (const host of [...new Set([CFG.greenMedia, CFG.greenUrl])]) {
+      try { const g = await fetch(`${host}/waInstance${CFG.greenId}/sendFileByUpload/${CFG.greenToken}`, { method: "POST", body: mk() }); if (g.ok) return; err = "green upload " + g.status + " " + (await g.text().catch(() => "")).slice(0, 120); }
+      catch (e) { err = "green upload " + (e.cause?.code || e.message); }
+    }
+    throw new Error(err);
   },
   async sendFile(chatId, url, fileName, caption) { // a deal's video or document: fetched from the site's storage and uploaded to WhatsApp
     if (!String(chatId).endsWith("@c.us")) throw new Error("refusing to send to a non-private chat");
@@ -197,7 +200,11 @@ function notifyAreas(hits, d, skipUid) { // one private message per agent; never
   for (const h of hits) { if (h.uid === skipUid) continue; const p = snapshot.profiles.find((x) => x.uid === h.uid), to = p && normPhone(p.phone); if (!to) continue;
     io.send(to + "@c.us", `מודעה חדשה באזור שלך (${areaTxt(h.area)}):\n${[d.address, d.city].filter(Boolean).join(", ")}${d.price ? `\nמחיר: ${Number(d.price).toLocaleString("en-US")} ₪` : ""}${d.rooms ? `\n${d.rooms} חדרים` : ""}${d.sqm ? `, ${d.sqm} מ״ר` : ""}${d.poster ? `\nמפרסם: ${d.poster}` : ""}\nהיא תופיע באפליקציה תוך עד שעה.`).catch((e) => console.error("area notify", e.message)); }
 }
-export function runTool(b, name, a, ctx) {
+export const groupStats = {}; // since the last restart: how many group messages were skipped by the cheap filter, queued for reading, capped
+const diag = []; // last events, readable by the bridge: what was asked and what failed (no message bodies)
+export const note = (what, detail) => { diag.push({ at: new Date().toISOString(), what, detail: String(detail || "").slice(0, 300) }); if (diag.length > 80) diag.shift(); };
+export function runTool(b, name, a, ctx) { const out = runTool0(b, name, a, ctx); note("tool " + name, out?.error ? "error: " + out.error : JSON.stringify({ ...out, deals: undefined, items: undefined }).slice(0, 200)); return out; }
+function runTool0(b, name, a, ctx) {
   if (name === "my_areas") {
     if (b.guest) return { error: "אזורי התמחות פתוחים רק לצוות הרשום" };
     const list = ((state.areas ||= {})[b.uid] ||= []);
@@ -286,7 +293,7 @@ export function runTool(b, name, a, ctx) {
     const d = visibleDeals(b).find((x) => x.id === a.deal_id); if (!d) return { error: "לא נמצאה עסקה כזו ברשימה שמותר לך לראות" };
     const vids = (d.videos || []).filter((v) => /^https:\/\//.test(v.url || "")).slice(0, 3); if (!vids.length) return { error: "לעסקה הזו אין סרטון במערכת" };
     const cap = [d.address, d.city].filter(Boolean).join(", "); // the caption carries the property only: no owner, broker or score, so it is safe to forward
-    const run = (chains.get("file:" + ctx.chatId) || Promise.resolve()).then(async () => { for (const [i, v] of vids.entries()) await io.sendFile(ctx.chatId, v.url, v.name || `video-${i + 1}.mp4`, cap); }).catch((e) => { console.error("sendFile", e.message); io.send(ctx.chatId, "לא הצלחתי לשלוח את הסרטון כרגע. אפשר לצפות בו בעסקה באפליקציה.").catch(() => {}); });
+    const run = (chains.get("file:" + ctx.chatId) || Promise.resolve()).then(async () => { for (const [i, v] of vids.entries()) await io.sendFile(ctx.chatId, v.url, v.name || `video-${i + 1}.mp4`, cap); }).catch((e) => { note("video send failed", e.message); console.error("sendFile", e.message); io.send(ctx.chatId, "לא הצלחתי לשלוח את הסרטון כרגע. אפשר לצפות בו בעסקה באפליקציה.").catch(() => {}); });
     chains.set("file:" + ctx.chatId, run);
     return { ok: true, sending: vids.length, note: "הסרטון נשלח לצ׳אט הזה בהודעה נפרדת ואפשר להעביר אותו הלאה." };
   }
@@ -296,7 +303,8 @@ export function runTool(b, name, a, ctx) {
     const u = (state.usage["send" + b.uid] ||= { day: "", n: 0 }); if (u.day !== dayKey()) { u.day = dayKey(); u.n = 0; }
     if (u.n >= SEND_CAP) return { error: `הגעת למכסה של ${SEND_CAP} שליחות ביום. נמשיך מחר.` };
     const chat = to + "@c.us", hi = `שלום${a.to_name ? " " + String(a.to_name).slice(0, 40) : ""},`, sign = `${b.name}${b.phone ? " · " + b.phone : ""}\nNexus World`;
-    const fail = (e) => { console.error(name, e.message); io.send(ctx.chatId, "השליחה לנמען נכשלה באמצע. כדאי לבדוק שהמספר נכון ושיש לו וואטסאפ.").catch(() => {}); };
+    let step = "ההודעה";
+    const fail = (e) => { console.error(name, e.message); note("send failed at " + step, e.message); io.send(ctx.chatId, `השליחה לנמען נעצרה בשלב: ${step}. מה שלפני השלב הזה נשלח. אפשר לנסות שוב בעוד כמה דקות.`).catch(() => {}); };
     if (name === "send_room_link") {
       const me = snapshot.profiles.find((x) => x.uid === b.uid); if (!me?.room) return { error: "עדיין אין לך קישור לחדר עסקאות. פותחים אותו בפרופיל באפליקציה." };
       u.n++; save();
@@ -308,13 +316,14 @@ export function runTool(b, name, a, ctx) {
     const title = [d.address, d.city].filter(Boolean).join(", "), vids = (d.videos || []).slice(0, 3), docs = a.with_documents ? (d.docFiles || []).slice(0, 8) : [];
     u.n++; save();
     const run = (chains.get("file:" + chat) || Promise.resolve()).then(async () => {
-      await io.send(chat, `${hi}\nמצורפים פרטי העסקה ב${title}: תוכנית עסקית ואנליזה${vids.length ? ", וסרטון של הנכס" : ""}${docs.length ? ", ומסמכי הנכס" : ""}.\nלכל שאלה אני זמין.\n\n${sign}`);
-      await io.sendUpload(chat, fs.readFileSync(pdf), "application/pdf", `${title || "עסקה"} - תוכנית עסקית ואנליזה.pdf`, "");
-      for (const [i, v] of vids.entries()) await io.sendFile(chat, v.url, v.name || `video-${i + 1}.mp4`, title);
-      for (const f of docs) await io.sendFile(chat, f.url, f.name || "מסמך", "");
+      await io.send(chat, `${hi}\nמצורפים פרטי העסקה ב${title}: תוכנית עסקית ואנליזה${vids.length ? ", וסרטון של הנכס" : ""}${docs.length ? ", ומסמכי הנכס" : ""}.${d.clientLink ? `\n\nדף העסקה לצפייה:\n${d.clientLink}` : ""}\nלכל שאלה אני זמין.\n\n${sign}`);
+      step = "קובץ ה־PDF"; await io.sendUpload(chat, fs.readFileSync(pdf), "application/pdf", `${title || "עסקה"} - תוכנית עסקית ואנליזה.pdf`, "");
+      step = "הסרטון"; for (const [i, v] of vids.entries()) await io.sendFile(chat, v.url, v.name || `video-${i + 1}.mp4`, title);
+      step = "מסמכי הנכס"; for (const f of docs) await io.sendFile(chat, f.url, f.name || "מסמך", "");
+      note("send_deal done", `${d.id} pdf${vids.length ? " +" + vids.length + " videos" : ""}${docs.length ? " +" + docs.length + " docs" : ""}${d.clientLink ? " +link" : ""}`);
     }).catch(fail);
     chains.set("file:" + chat, run);
-    return { ok: true, sent_to: to, deal: title, sent: ["תוכנית עסקית ואנליזה (PDF)", ...(vids.length ? [`${vids.length} סרטונים`] : []), ...(docs.length ? [`${docs.length} מסמכים`] : [])], note: (d.incomplete || (d.review || "ok") !== "ok") ? "שים לב: העסקה עדיין טיוטה שלא אושרה." : undefined };
+    return { ok: true, sent_to: to, deal: title, sent: [...(d.clientLink ? ["קישור לדף העסקה"] : []), "תוכנית עסקית ואנליזה (PDF)", ...(vids.length ? [`${vids.length} סרטונים`] : []), ...(docs.length ? [`${docs.length} מסמכים`] : [])], note: (d.incomplete || (d.review || "ok") !== "ok") ? "שים לב: העסקה עדיין טיוטה שלא אושרה." : undefined };
   }
   if (name === "find_matches") {
     const q = (a.investor || "").trim(), inv = visibleInvestors(b).filter((i) => (i.alias || "").includes(q));
@@ -458,14 +467,14 @@ function onGroup(m) {
   if (!CFG.groups || !groupWorthReading(m.text)) return "group-skip";
   const u = (state.usage.groups ||= { day: "", n: 0 }); if (u.day !== dayKey()) { u.day = dayKey(); u.n = 0; }
   if (++u.n > GROUP_CAP) return "group-capped";
-  const run = (chains.get("groups") || Promise.resolve()).then(() => readGroupMessage(m)).catch((e) => console.error("group", e?.status || "", e?.message || e)); chains.set("groups", run);
+  const run = (chains.get("groups") || Promise.resolve()).then(() => readGroupMessage(m)).then((r) => note("group read", r)).catch((e) => { note("group error", e?.message || e); console.error("group", e?.status || "", e?.message || e); }); chains.set("groups", run);
   return "group-queued";
 }
 
 export function onIncoming(m) {
   if (state.seen.includes(m.id)) return "dup";
   state.seen.push(m.id); state.seen = state.seen.slice(-500);
-  if (m.group) return onGroup(m); // nothing is ever sent to a group
+  if (m.group) { const r = onGroup(m); groupStats[r] = (groupStats[r] || 0) + 1; groupStats.last = new Date().toISOString(); return r; } // nothing is ever sent to a group
   const b = brokerByPhone(m.phone) || guestFor(m.phone);
   if (!b) { // unknown number: one short notice a day, no data, no Claude call
     if (state.strangers[m.phone] !== dayKey()) { state.strangers[m.phone] = dayKey(); save(); io.send(m.chatId, "השירות הזה מיועד לצוות NEXSUS בלבד. אם אתה מהצוות, הוסף את מספר הטלפון שלך בפרופיל ב\"האזור שלי\" באפליקציה ונסה שוב בעוד רבע שעה.").catch(() => {}); }
@@ -506,7 +515,7 @@ export async function handleBatch(b, chatId, msgs) {
   save();
   let reply;
   try { reply = await converse(b, chatId, content, raw.join("\n").slice(0, 4000)); }
-  catch (e) { console.error("claude", e?.status || "", e?.message || e); reply = "יש כרגע תקלה זמנית בבוט. ההודעה שלך לא נשמרה. נסה שוב בעוד כמה דקות, או דרך האפליקציה."; }
+  catch (e) { note("claude error", (e?.status || "") + " " + (e?.message || e)); console.error("claude", e?.status || "", e?.message || e); reply = "יש כרגע תקלה זמנית בבוט. ההודעה שלך לא נשמרה. נסה שוב בעוד כמה דקות, או דרך האפליקציה."; }
   await io.send(chatId, reply).catch((e) => console.error(e.message));
 }
 
@@ -543,6 +552,7 @@ export async function handle(req, res) {
     }
     if (p.startsWith("/bridge/")) {
       if (!safeEq(bearer(req), CFG.bridgeToken)) return json(res, 401, { error: "unauthorized" });
+      if (p === "/bridge/diag" && req.method === "GET") return json(res, 200, { groups: groupStats, events: diag });
       if (p === "/bridge/inbox" && req.method === "GET")
         return json(res, 200, { items: state.inbox.filter((x) => x.status === "new").map((x) => ({ ...x, media: x.media.filter((id) => state.media[id]).map((id) => ({ id, ...state.media[id] })) })) });
       if (p.startsWith("/bridge/media/") && req.method === "GET") {
