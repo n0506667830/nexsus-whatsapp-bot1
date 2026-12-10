@@ -31,7 +31,7 @@ const CFG = {
 };
 const MGMT = ["מנכ״ל", "סמנכ״ל"];
 const FLOWS = { first: "ראשוני", nego: "משא ומתן", agreed: "סוכם", urgent: "דחוף", progress: "בתהליך", irrelevant: "לא רלוונטי" };
-const MAX_IMG = 5 * 1024 * 1024, MAX_PDF = 12 * 1024 * 1024, MAX_FILE = 25 * 1024 * 1024, DAILY_CAP = 300, GUEST_CAP = 30, GUESTS_TOTAL_CAP = 300, GROUP_CAP = 400;
+const MAX_IMG = 5 * 1024 * 1024, MAX_PDF = 12 * 1024 * 1024, MAX_FILE = 25 * 1024 * 1024, MAX_VIDEO = 100 * 1024 * 1024, DAILY_CAP = 300, GUEST_CAP = 30, GUESTS_TOTAL_CAP = 300, GROUP_CAP = 400;
 
 // ---------- storage ----------
 fs.mkdirSync(path.join(CFG.dataDir, "media"), { recursive: true });
@@ -59,7 +59,7 @@ export function guestFor(phone) {
   const p = normPhone(phone);
   return owner && p ? { uid: owner.uid, guest: true, phone: p, name: "אורח " + p, rank: "אורח (לא רשום בצוות)" } : null;
 }
-const GUEST_TOOLS = ["save_deal", "save_client", "update_pending_item", "search_deals"];
+const GUEST_TOOLS = ["save_deal", "save_client", "update_pending_item", "search_deals", "send_deal_video"];
 const mediaOwner = (b) => (b.guest ? "g" + b.phone : b.uid);
 const isMgmt = (b) => !b.guest && MGMT.includes(b.rank);
 const teamOf = (b) => new Set(snapshot.profiles.filter((p) => p.mentorId === b.uid).map((p) => p.uid));
@@ -77,11 +77,17 @@ export const io = {
     const r = await fetch(greenPath("sendMessage"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, message }) });
     if (!r.ok) throw new Error("green send " + r.status);
   },
-  async download(url) {
+  async sendFile(chatId, urlFile, fileName, caption) { // a file by link (a deal's video); same hard rule: private chats only
+    if (!String(chatId).endsWith("@c.us")) throw new Error("refusing to send to a non-private chat");
+    const r = await fetch(greenPath("sendFileByUrl"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, urlFile, fileName, caption: caption || "" }) });
+    if (!r.ok) throw new Error("green sendFile " + r.status);
+  },
+  async download(url, max = MAX_FILE) {
     const u = new URL(url);
     if (u.protocol !== "https:") throw new Error("bad media url");
     const r = await fetch(u); if (!r.ok) throw new Error("media " + r.status);
-    const buf = Buffer.from(await r.arrayBuffer()); if (buf.length > MAX_FILE) throw new Error("too_big"); return buf;
+    if (+r.headers.get("content-length") > max) throw new Error("too_big");
+    const buf = Buffer.from(await r.arrayBuffer()); if (buf.length > max) throw new Error("too_big"); return buf;
   },
   async transcribe(buf, mime, name) {
     if (!CFG.transcribeKey) return null;
@@ -103,22 +109,22 @@ export const TOOLS = [
     input_schema: S({ address: str("Street and number"), city: str("City"), price: num("Asking price in ILS"), rooms: num("Rooms"), sqm: num("Built area in sqm"), floor: num("Floor"),
       kind: { type: "string", enum: ["yield", "ur", "new"], description: "yield = rental yield, ur = urban renewal, new = new build" },
       condition: { type: "string", enum: ["standard", "renovated", "fix"] }, ownerPhone: str("Seller or source phone"), notes: str("Anything else the broker said, in Hebrew"),
-      media_ids: { type: "array", items: { type: "string" }, description: "Ids of photos/documents from this chat that belong to this deal" } }) },
+      media_ids: { type: "array", items: { type: "string" }, description: "Ids of photos/videos/documents from this chat that belong to this deal" } }) },
   { name: "save_market_listing", description: "Save a property that is NOT the sender's own deal into the tab 'נכסי מתווכים ושוק חופשי': an outside broker's listing forwarded to the chat, or an ad from Yad2 / Madlan / Facebook (pasted text, screenshot or link). The app builds the business plan, NEXSUS score and target price from it. Needs at least an address or a city. Call once per property.",
     input_schema: S({ address: str("Street and number"), city: str("City"), price: num("Asking price in ILS"), rooms: num("Rooms"), sqm: num("Built area in sqm"), floor: num("Floor"),
       source: { type: "string", enum: ["broker", "yad2", "madlan", "facebook", "other"], description: "Where the listing came from" },
       link: str("URL of the ad, exactly as sent, if any"), broker_name: str("Outside broker's name, if it is a broker's listing"), broker_phone: str("Outside broker's or advertiser's phone"),
       broker_fee: str("Commission split or fee agreed with the outside broker, as stated"), ad_text: str("The full ad text as received or as read from the screenshot, in Hebrew"), notes: str("Anything else the sender said"),
-      media_ids: { type: "array", items: { type: "string" }, description: "Ids of photos/screenshots from this chat that belong to this listing" } }) },
+      media_ids: { type: "array", items: { type: "string" }, description: "Ids of photos/screenshots/videos from this chat that belong to this listing" } }) },
   { name: "save_client", description: "Open a NEW client card. kind=investor creates an investor card in the guidance process (marked 'בבדיקה' until completed in the app); kind=contact goes to the sender's private contacts for follow-up. Needs a name or alias. For an investor that already exists use update_investor.",
     input_schema: S({ kind: { type: "string", enum: ["investor", "contact"] }, name: str("Name or alias"), phone: str("Client phone"), equity: num("Equity in ILS"),
       area: str("Preferred area"), goal: { type: "string", enum: ["yield", "ur", "new"] }, approval: { type: "boolean", description: "Has mortgage approval in principle" },
       cash: { type: "boolean", description: "Cash buyer" }, notes: str("Notes in Hebrew"), media_ids: { type: "array", items: { type: "string" } } }, ["kind", "name"]) },
   { name: "update_pending_item", description: "Correct an item the sender saved through WhatsApp that has not yet been moved into the deal room. Pass only the fields to change.",
     input_schema: S({ id: str("Item id returned by save_deal/save_client"), fields: { type: "object", description: "Fields to overwrite" }, add_media_ids: { type: "array", items: { type: "string" } } }, ["id"]) },
-  { name: "add_to_deal", description: "Attach photos or property documents to an existing deal in the deal room that the sender owns (or leads), or request a stage change. Applied by the bridge within an hour.",
+  { name: "add_to_deal", description: "Attach photos, videos or property documents to an existing deal in the deal room that the sender owns (or leads), or request a stage change. Applied by the bridge within an hour.",
     input_schema: S({ deal_id: str("Deal id from search_deals"), media_ids: { type: "array", items: { type: "string" } },
-      doc_type: { type: "string", enum: ["photo", "tabu", "condo", "lease", "arnona", "permit", "danger", "other"], description: "What the files are" },
+      doc_type: { type: "string", enum: ["photo", "video", "tabu", "condo", "lease", "arnona", "permit", "danger", "other"], description: "What the files are" },
       stage: { type: "string", enum: Object.keys(FLOWS), description: "New stage. Contract and sold are only possible in the app." }, note: str("Note for the deal log") }, ["deal_id"]) },
   { name: "request_deal_change", description: "Ask to change the price or business-plan numbers of an existing deal the sender owns or leads. This creates a change request that waits for the mentor's approval; the approved data stays in use until then.",
     input_schema: S({ deal_id: str("Deal id from search_deals"), price: num("New asking price ILS"), rent: num("New monthly rent ILS"), other_fields: { type: "object", description: "Other deal form fields to change, by the app's field key" },
@@ -133,6 +139,8 @@ export const TOOLS = [
       approval_file: str("Media id of the mortgage approval document"), loan_file: str("Media id of the loan approval document"), id_file: str("Media id of the ID photo") }, ["investor_id"]) },
   { name: "search_deals", description: "Search deals the sender is allowed to see. Returns at most 8, newest first. Each deal may carry `scores`: three separate NEXSUS scores out of 100 (התחדשות עירונית, רווח, תזרים); when you mention a score, give all three that exist, each by name, never a single combined score.",
     input_schema: S({ text: str("Words in address/summary"), city: str("City"), max_price: num("Max price ILS"), since_days: num("Only deals added in the last N days"), mine: { type: "boolean", description: "Only the sender's own deals" } }) },
+  { name: "send_deal_video", description: "Send the apartment video(s) of a deal from search_deals to this chat, as WhatsApp video messages the sender can watch and forward (also to people outside the office). Works only for a deal whose search result shows videos > 0.",
+    input_schema: S({ deal_id: str("Deal id from search_deals") }, ["deal_id"]) },
   { name: "find_matches", description: "Deals that match one of the sender's investors, from the deal room's own matching engine.",
     input_schema: S({ investor: str("Investor alias or part of it") }, ["investor"]) },
   { name: "list_my_whatsapp_items", description: "What the sender saved through WhatsApp recently and whether it already entered the deal room.", input_schema: S({}) },
@@ -142,7 +150,7 @@ export const TOOLS = [
 
 const scoreTxt = (v, plus) => (v == null ? undefined : plus ? "100+" : v); // the app's three scores, 0-100 each; "100+" = its plus badge
 export const dealScores = (d) => (d.scores ? { "התחדשות עירונית": scoreTxt(d.scores.ur), "רווח": scoreTxt(d.scores.pr, d.scores.plus), "תזרים": scoreTxt(d.scores.cf, d.scores.cfPlus) } : undefined);
-const dealLine = (d) => ({ id: d.id, address: d.address, city: d.city, price: d.price, kind: d.kind, summary: d.summary, scores: dealScores(d), stage: FLOWS[d.flow] || d.flow, status: d.incomplete ? "בבדיקה" : d.watch ? "במעקב" : "פורסם", mine: undefined });
+const dealLine = (d) => ({ id: d.id, address: d.address, city: d.city, price: d.price, kind: d.kind, summary: d.summary, scores: dealScores(d), videos: (d.videos || []).length || undefined, stage: FLOWS[d.flow] || d.flow, status: d.incomplete ? "בבדיקה" : d.watch ? "במעקב" : "פורסם", mine: undefined });
 function localToUtc(s) { // "YYYY-MM-DD HH:MM" in Asia/Jerusalem -> epoch ms
   const m = /^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/.exec(s || ""); if (!m) return NaN;
   const guess = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
@@ -226,6 +234,14 @@ export function runTool(b, name, a, ctx) {
       && (!a.max_price || (d.price && d.price <= a.max_price)) && (!since || (d.createdAt || 0) >= since)).sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
     return { total: out.length, snapshot_age_minutes: snapshot.at ? Math.round((Date.now() - snapshot.at) / 6e4) : null, deals: out.slice(0, 8).map((d) => (b.guest ? { ...dealLine(d), ownerId: undefined, owner: undefined } : { ...dealLine(d), mine: d.ownerId === b.uid })) };
   }
+  if (name === "send_deal_video") {
+    const d = visibleDeals(b).find((x) => x.id === a.deal_id); if (!d) return { error: "לא נמצאה עסקה כזו ברשימה שמותר לך לראות" };
+    const vids = (d.videos || []).filter((v) => /^https:\/\//.test(v.url || "")).slice(0, 3); if (!vids.length) return { error: "לעסקה הזו אין סרטון במערכת" };
+    const cap = [d.address, d.city].filter(Boolean).join(", "); // the caption carries the property only: no owner, broker or score, so it is safe to forward
+    const run = (chains.get("file:" + ctx.chatId) || Promise.resolve()).then(async () => { for (const [i, v] of vids.entries()) await io.sendFile(ctx.chatId, v.url, v.name || `video-${i + 1}.mp4`, cap); }).catch((e) => console.error("sendFile", e.message));
+    chains.set("file:" + ctx.chatId, run);
+    return { ok: true, sending: vids.length, note: "הסרטון נשלח לצ׳אט הזה בהודעה נפרדת ואפשר להעביר אותו הלאה." };
+  }
   if (name === "find_matches") {
     const q = (a.investor || "").trim(), inv = visibleInvestors(b).filter((i) => (i.alias || "").includes(q));
     if (!inv.length) return { error: "לא נמצא משקיע כזה ברשימה שלך" };
@@ -255,7 +271,7 @@ How to work:
 - An existing investor (deposit paid, mortgage approval in principle, complementary loan approval, equity): find them with search_investors and use update_investor. Mortgage approval and loan approval are separate; update each only if it was stated, and attach each document to the approval it belongs to. Tell the broker the funding status the tool returns.
 - One message can hold several updates. Handle each with its own tool call on the right record, and summarize all of them in one reply.
 - If the next message corrects or completes something you just saved, use update_pending_item with the id you got back. Do not create a duplicate.
-- Photos and documents arrive as files with ids like m_ab12cd. Attach them to the item they belong to. If files arrive with no explanation and nothing was saved in the last few messages, ask which deal they belong to. For a document, say what kind it looks like (נסח טאבו, חוזה שכירות, ארנונה and so on) and set doc_type accordingly.
+- Photos, videos and documents arrive as files with ids like m_ab12cd. Attach them to the item they belong to (a video of an apartment goes on its deal like a photo; on an existing deal use add_to_deal with doc_type "video"). When someone asks to see or get the video of a deal, use send_deal_video. If files arrive with no explanation and nothing was saved in the last few messages, ask which deal they belong to. For a document, say what kind it looks like (נסח טאבו, חוזה שכירות, ארנונה and so on) and set doc_type accordingly.
 - End every action with a short line saying what was saved and its status, using the status the tool returned.
 - For questions about deals, use search_deals or find_matches and answer only from the results. The data is a copy that refreshes about once an hour; mention that only if it matters.
 - You can only show what the tools return for this broker. Never guess numbers, and never discuss commissions, company money or other brokers' clients. If asked, say this is available in the app.
@@ -265,7 +281,7 @@ How to work:
 
 const GUEST_SYSTEM = `The sender of this conversation is NOT a registered team member; their number is not in the app. Treat them as an outside contact (a property owner, an agent, a potential client or a new team member who has not registered yet).
 - They may send a property (save_deal) or their own or a client's details (save_client); it goes to the NEXSUS office for review. Tell them the office received it, using the status the tool returned.
-- They may ask about available deals: use search_deals and share only what it returns (address, city, price, type, short summary and the three NEXSUS scores). Never mention owners, brokers' names or phones, investors, clients, matches or anything about the office's money.
+- They may ask about available deals: use search_deals and share only what it returns (address, city, price, type, short summary and the three NEXSUS scores), and send the video of such a deal with send_deal_video when asked. Never mention owners, brokers' names or phones, investors, clients, matches or anything about the office's money.
 - Anything else (updating existing deals or clients, matches, reminders, their items list) is for registered team members: say that team members get full access by adding their phone number to their profile in the app.`;
 async function callClaude(messages, b) {
   const g = b && b.guest;
@@ -383,7 +399,7 @@ export async function handleBatch(b, chatId, msgs) {
     if (m.text) raw.push(m.text);
     if (!m.file) { if (m.text) notes.push(m.text); continue; }
     try {
-      const buf = await io.download(m.file.url), id = newId("m"), mime = m.file.mime || "application/octet-stream";
+      const buf = await io.download(m.file.url, m.type === "videoMessage" ? MAX_VIDEO : MAX_FILE), id = newId("m"), mime = m.file.mime || "application/octet-stream";
       fs.writeFileSync(path.join(CFG.dataDir, "media", id), buf);
       state.media[id] = { uid: mediaOwner(b), mime, name: m.file.name, size: buf.length, at: Date.now() };
       if (m.type === "audioMessage") {
@@ -394,8 +410,9 @@ export async function handleBatch(b, chatId, msgs) {
         content.push({ type: "image", source: { type: "base64", media_type: mime, data: buf.toString("base64") } }); notes.push(`[תמונה ${id}${m.text ? ": " + m.text : ""}]`);
       } else if (mime === "application/pdf" && buf.length <= MAX_PDF) {
         content.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: buf.toString("base64") } }); notes.push(`[מסמך PDF ${id} "${m.file.name}"${m.text ? ": " + m.text : ""}]`);
+      } else if (mime.startsWith("video/")) { notes.push(`[סרטון ${id} נשמר (${Math.round(buf.length / 1048576)}MB), אפשר לצרף אותו לעסקה${m.text ? ": " + m.text : ""}]`);
       } else notes.push(`[קובץ ${id} "${m.file.name}" (${mime}) נשמר, התוכן שלו לא נקרא${m.text ? ": " + m.text : ""}]`);
-    } catch (e) { notes.push(e.message === "too_big" ? "[קובץ גדול מדי (מעל 25MB) ולא נשמר]" : "[קובץ שלא ניתן היה להוריד]"); }
+    } catch (e) { notes.push(e.message === "too_big" ? "[קובץ גדול מדי ולא נשמר (עד 25MB לקובץ, עד 100MB לסרטון)]" : "[קובץ שלא ניתן היה להוריד]"); }
   }
   if (!notes.length) return;
   content.push({ type: "text", text: `(${b.name}, ${b.rank || "ברוקר"}. עכשיו ${nowLocal()})\n` + notes.join("\n") });
