@@ -22,7 +22,7 @@ Green API webhook at `PUBLIC_URL/webhook` with `WEBHOOK_TOKEN` as the authorizat
 
 | Call | Purpose |
 | --- | --- |
-| `POST /bridge/snapshot` | `{profiles:[{uid,name,rank,phone,mentorId}], deals:[{id,ownerId,address,city,price,kind,summary,score,flow,watch,incomplete,review,createdAt}], investors:[{id,ownerId,alias}], matches:[{investorId,dealIds}]}`. No money or commission fields. |
+| `POST /bridge/snapshot` | `{profiles:[{uid,name,rank,phone,mentorId}], deals:[{id,ownerId,address,city,price,kind,summary,score,scores:{ur,pr,cf,plus,cfPlus},flow,watch,incomplete,review,createdAt}], investors:[{id,ownerId,alias}], matches:[{investorId,dealIds}]}`. No money or commission fields. |
 | `GET /bridge/inbox` | Items waiting to enter the deal room. |
 | `GET /bridge/media/:id` | File bytes of an item's photo or document. |
 | `POST /bridge/notify` | `{phone, text}`. Sends a WhatsApp text to a team member (match notifications). Refused for a phone that is not on a profile. |
@@ -47,8 +47,8 @@ The app side of all this is described in `APP-v84-CONTRACT.md`.
 ## Unregistered numbers (guests)
 
 With `OPEN_ACCESS` unset (default on), a number that matches no profile is a guest: it may submit a deal or a client
-(the inbox item carries `guestPhone` and the `uid` of the CEO, who reviews it) and search published deals without
-internal scores. Everything else stays with registered team members. Guests are capped at 30 messages a day each
+(the inbox item carries `guestPhone` and the `uid` of the CEO, who reviews it) and search published deals (with the three
+NEXSUS scores, without owners). Everything else stays with registered team members. Guests are capped at 30 messages a day each
 and 300 a day in total. Set `OPEN_ACCESS=off` to answer registered numbers only.
 
 ## Market listings
