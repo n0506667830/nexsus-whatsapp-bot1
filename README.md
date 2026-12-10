@@ -22,9 +22,9 @@ Green API webhook at `PUBLIC_URL/webhook` with `WEBHOOK_TOKEN` as the authorizat
 
 | Call | Purpose |
 | --- | --- |
-| `POST /bridge/snapshot` | `{profiles:[{uid,name,rank,phone,mentorId}], deals:[{id,ownerId,address,city,price,kind,summary,score,scores:{ur,pr,cf,plus,cfPlus},videos:[{url,name}],flow,watch,incomplete,review,createdAt}], investors:[{id,ownerId,alias}], matches:[{investorId,dealIds}]}`. No money or commission fields. |
+| `POST /bridge/snapshot` | `{profiles:[{uid,name,rank,phone,mentorId}], deals:[{id,ownerId,address,city,price,kind,summary,score,scores:{ur,pr,cf,plus,cfPlus},videos:[{url,name}],flow,watch,incomplete,review,createdAt}], investors:[{id,ownerId,alias}], matches:[{investorId,dealIds}], assetHeaders?:{…}}`. `assetHeaders` are sent when the server downloads a deal video from `videos[].url` to pass it on over WhatsApp. No money or commission fields. |
 | `GET /bridge/inbox` | Items waiting to enter the deal room. |
-| `GET /bridge/media/:id` | File bytes of an item's photo, video (up to 100 MB) or document. |
+| `GET /bridge/media/:id` | File bytes of an item's photo, video (up to 50 MB) or document. |
 | `POST /bridge/notify` | `{phone, text}`. Sends a WhatsApp text to a team member (match notifications). Refused for a phone that is not on a profile. |
 | `POST /bridge/ack` | `{results:[{id, ok, appId?, error?}]}`. ok deletes the item's files from this server; not ok tells the broker on WhatsApp. |
 

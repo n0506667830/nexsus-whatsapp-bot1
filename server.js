@@ -11,6 +11,7 @@ import Anthropic from "@anthropic-ai/sdk";
 const env = process.env;
 const CFG = {
   greenUrl: (env.GREEN_API_URL || "").replace(/\/$/, ""),
+  greenMedia: (env.GREEN_MEDIA_URL || (env.GREEN_API_URL || "").replace(".api.", ".media.")).replace(/\/$/, ""), // host for file uploads
   greenId: env.GREEN_ID_INSTANCE || "",
   greenToken: env.GREEN_API_TOKEN || "",
   webhookToken: env.WEBHOOK_TOKEN || "",
@@ -31,7 +32,7 @@ const CFG = {
 };
 const MGMT = ["מנכ״ל", "סמנכ״ל"];
 const FLOWS = { first: "ראשוני", nego: "משא ומתן", agreed: "סוכם", urgent: "דחוף", progress: "בתהליך", irrelevant: "לא רלוונטי" };
-const MAX_IMG = 5 * 1024 * 1024, MAX_PDF = 12 * 1024 * 1024, MAX_FILE = 25 * 1024 * 1024, MAX_VIDEO = 100 * 1024 * 1024, DAILY_CAP = 300, GUEST_CAP = 30, GUESTS_TOTAL_CAP = 300, GROUP_CAP = 400;
+const MAX_IMG = 5 * 1024 * 1024, MAX_PDF = 12 * 1024 * 1024, MAX_FILE = 25 * 1024 * 1024, MAX_VIDEO = 50 * 1024 * 1024, DAILY_CAP = 300, GUEST_CAP = 30, GUESTS_TOTAL_CAP = 300, GROUP_CAP = 400;
 
 // ---------- storage ----------
 fs.mkdirSync(path.join(CFG.dataDir, "media"), { recursive: true });
@@ -77,10 +78,16 @@ export const io = {
     const r = await fetch(greenPath("sendMessage"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, message }) });
     if (!r.ok) throw new Error("green send " + r.status);
   },
-  async sendFile(chatId, urlFile, fileName, caption) { // a file by link (a deal's video); same hard rule: private chats only
+  async sendFile(chatId, url, fileName, caption) { // a deal's video: fetched from the site's storage (headers come with the snapshot) and uploaded to WhatsApp; private chats only
     if (!String(chatId).endsWith("@c.us")) throw new Error("refusing to send to a non-private chat");
-    const r = await fetch(greenPath("sendFileByUrl"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, urlFile, fileName, caption: caption || "" }) });
-    if (!r.ok) throw new Error("green sendFile " + r.status);
+    const u = new URL(url); if (u.protocol !== "https:") throw new Error("bad file url");
+    const r = await fetch(u, { headers: snapshot.assetHeaders || {} }); if (!r.ok) throw new Error("asset " + r.status);
+    if (+r.headers.get("content-length") > MAX_VIDEO) throw new Error("too_big");
+    const buf = Buffer.from(await r.arrayBuffer()); if (buf.length > MAX_VIDEO) throw new Error("too_big");
+    const fd = new FormData(); fd.append("chatId", chatId); fd.append("fileName", fileName); if (caption) fd.append("caption", caption);
+    fd.append("file", new Blob([buf], { type: r.headers.get("content-type") || "video/mp4" }), fileName);
+    const g = await fetch(`${CFG.greenMedia}/waInstance${CFG.greenId}/sendFileByUpload/${CFG.greenToken}`, { method: "POST", body: fd });
+    if (!g.ok) throw new Error("green upload " + g.status);
   },
   async download(url, max = MAX_FILE) {
     const u = new URL(url);
@@ -238,7 +245,7 @@ export function runTool(b, name, a, ctx) {
     const d = visibleDeals(b).find((x) => x.id === a.deal_id); if (!d) return { error: "לא נמצאה עסקה כזו ברשימה שמותר לך לראות" };
     const vids = (d.videos || []).filter((v) => /^https:\/\//.test(v.url || "")).slice(0, 3); if (!vids.length) return { error: "לעסקה הזו אין סרטון במערכת" };
     const cap = [d.address, d.city].filter(Boolean).join(", "); // the caption carries the property only: no owner, broker or score, so it is safe to forward
-    const run = (chains.get("file:" + ctx.chatId) || Promise.resolve()).then(async () => { for (const [i, v] of vids.entries()) await io.sendFile(ctx.chatId, v.url, v.name || `video-${i + 1}.mp4`, cap); }).catch((e) => console.error("sendFile", e.message));
+    const run = (chains.get("file:" + ctx.chatId) || Promise.resolve()).then(async () => { for (const [i, v] of vids.entries()) await io.sendFile(ctx.chatId, v.url, v.name || `video-${i + 1}.mp4`, cap); }).catch((e) => { console.error("sendFile", e.message); io.send(ctx.chatId, "לא הצלחתי לשלוח את הסרטון כרגע. אפשר לצפות בו בעסקה באפליקציה.").catch(() => {}); });
     chains.set("file:" + ctx.chatId, run);
     return { ok: true, sending: vids.length, note: "הסרטון נשלח לצ׳אט הזה בהודעה נפרדת ואפשר להעביר אותו הלאה." };
   }
@@ -412,7 +419,7 @@ export async function handleBatch(b, chatId, msgs) {
         content.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: buf.toString("base64") } }); notes.push(`[מסמך PDF ${id} "${m.file.name}"${m.text ? ": " + m.text : ""}]`);
       } else if (mime.startsWith("video/")) { notes.push(`[סרטון ${id} נשמר (${Math.round(buf.length / 1048576)}MB), אפשר לצרף אותו לעסקה${m.text ? ": " + m.text : ""}]`);
       } else notes.push(`[קובץ ${id} "${m.file.name}" (${mime}) נשמר, התוכן שלו לא נקרא${m.text ? ": " + m.text : ""}]`);
-    } catch (e) { notes.push(e.message === "too_big" ? "[קובץ גדול מדי ולא נשמר (עד 25MB לקובץ, עד 100MB לסרטון)]" : "[קובץ שלא ניתן היה להוריד]"); }
+    } catch (e) { notes.push(e.message === "too_big" ? "[קובץ גדול מדי ולא נשמר (עד 25MB לקובץ, עד 50MB לסרטון; לסרטון ארוך בקש קטע קצר יותר)]" : "[קובץ שלא ניתן היה להוריד]"); }
   }
   if (!notes.length) return;
   content.push({ type: "text", text: `(${b.name}, ${b.rank || "ברוקר"}. עכשיו ${nowLocal()})\n` + notes.join("\n") });
@@ -476,7 +483,8 @@ export async function handle(req, res) {
       }
       if (p === "/bridge/snapshot" && req.method === "POST") {
         const s = await body(req, 8e6); if (!Array.isArray(s.profiles) || !Array.isArray(s.deals)) return json(res, 400, { error: "profiles and deals are required" });
-        snapshot = { at: Date.now(), profiles: s.profiles, deals: s.deals, investors: s.investors || [], matches: s.matches || [], compounds: Array.isArray(s.compounds) ? s.compounds : [] }; writeJson(snapFile, snapshot);
+        snapshot = { at: Date.now(), profiles: s.profiles, deals: s.deals, investors: s.investors || [], matches: s.matches || [], compounds: Array.isArray(s.compounds) ? s.compounds : [],
+          assetHeaders: s.assetHeaders && typeof s.assetHeaders === "object" && !Array.isArray(s.assetHeaders) ? s.assetHeaders : undefined }; writeJson(snapFile, snapshot);
         return json(res, 200, { ok: true, brokersWithPhone: snapshot.profiles.filter((x) => normPhone(x.phone)).length });
       }
     }

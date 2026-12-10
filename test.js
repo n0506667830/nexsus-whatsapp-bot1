@@ -46,6 +46,12 @@ assert.equal(gst.uid, "u9"); assert.equal(gst.guest, true);
 assert.deepEqual(s.visibleDeals(gst).map((d) => d.id), ["d1"]); assert.equal(s.visibleInvestors(gst).length, 0);
 assert.ok(s.runTool(gst, "search_investors", { text: "משה" }, {}).error); assert.ok(s.runTool(gst, "find_matches", { investor: "משה" }, {}).error);
 // videos: a guest may get the video of a published deal; the caption has the property only; never to a group
+{ const realFetch = globalThis.fetch, seen = []; // the real sendFile: fetches the asset with the snapshot's headers, uploads it to the media host, refuses groups
+  globalThis.fetch = async (u, o = {}) => { seen.push([String(u), o]); return String(u).includes("/storage/") ? new Response(Buffer.from("vid"), { headers: { "content-type": "video/mp4" } }) : new Response("{}"); };
+  await assert.rejects(s.io.sendFile("120363000@g.us", "https://x.example/storage/v", "v.mp4", "c"), /non-private/);
+  await s.io.sendFile("972500000000@c.us", "https://x.example/storage/v", "v.mp4", "c");
+  assert.equal(seen.length, 2); assert.match(seen[1][0], /sendFileByUpload/); assert.equal(seen[1][1].body.get("chatId"), "972500000000@c.us"); assert.equal(seen[1][1].body.get("file").size, 3);
+  globalThis.fetch = realFetch; }
 { const files = []; s.io.sendFile = async (...x) => { files.push(x); };
   assert.ok(s.runTool(gst, "send_deal_video", { deal_id: "d1" }, { chatId: "972500000000@c.us" }).error); // no video yet
   const d1 = s.visibleDeals(gst)[0]; d1.videos = [{ url: "https://x.example/v.mp4", name: "v.mp4" }, { url: "ftp://bad", name: "b" }];
