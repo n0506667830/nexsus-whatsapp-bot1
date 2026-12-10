@@ -45,6 +45,17 @@ const gst = s.guestFor("050-0000000");
 assert.equal(gst.uid, "u9"); assert.equal(gst.guest, true);
 assert.deepEqual(s.visibleDeals(gst).map((d) => d.id), ["d1"]); assert.equal(s.visibleInvestors(gst).length, 0);
 assert.ok(s.runTool(gst, "search_investors", { text: "משה" }, {}).error); assert.ok(s.runTool(gst, "find_matches", { investor: "משה" }, {}).error);
+// agents' areas: defined in chat, matched in code on street + number range + city, notified privately
+{ const u3 = s.brokerByPhone("0543334455"), n0 = sent.length;
+  assert.ok(s.runTool(gst, "my_areas", { action: "list" }, {}).error);
+  assert.ok(s.runTool(u3, "my_areas", { action: "add", city: "חיפה" }, {}).error);
+  assert.deepEqual(s.runTool(u3, "my_areas", { action: "add", city: "חיפה", street: "רחוב הרצל", from_number: 1, to_number: 20 }, {}).areas, ["1. רחוב הרצל 1-20, חיפה"]);
+  s.runTool(u3, "my_areas", { action: "add", city: "נשר", street: "הגפן" }, {});
+  assert.equal(s.areasFor("הרצל 10", "חיפה").length, 1); assert.equal(s.areasFor("רח' הרצל 10", "חיפה")[0].uid, "u3"); assert.equal(s.areasFor("הרצל 30", "חיפה").length, 0);
+  assert.equal(s.areasFor("הרצל 10", "נשר").length, 0); assert.equal(s.areasFor("הגפן 4", "נשר").length, 1); assert.equal(s.areasFor("", "חיפה").length, 0);
+  const u1 = s.brokerByPhone("050-1112233"), r = s.runTool(u1, "save_market_listing", { address: "הרצל 10", city: "חיפה", price: 900000, rooms: 3 }, { chatId: "972501112233@c.us", raw: "x" }); assert.ok(r.ok); await wait(20);
+  assert.equal(sent.length, n0 + 1); assert.equal(sent.at(-1)[0], "972543334455@c.us"); assert.match(sent.at(-1)[1], /באזור שלך/); assert.deepEqual(s.state.inbox.at(-1).data.areaUids, ["u3"]);
+  s.state.inbox.pop(); assert.deepEqual(s.runTool(u3, "my_areas", { action: "remove", number: 2 }, {}).areas.length, 1); sent.length = n0; }
 // send a deal or a room link to an outside number: registered team only, real number only, PDF must exist, daily cap
 { const u1 = s.brokerByPhone("050-1112233"), ups = [], ctx = { chatId: "972501112233@c.us" }, n0 = sent.length;
   const realUp = s.io.sendUpload, realFile = s.io.sendFile; s.io.sendUpload = async (...x) => { ups.push(x); }; const files = []; s.io.sendFile = async (...x) => { files.push(x); };
@@ -113,6 +124,12 @@ calls.length = 0; sent.length = 0;
   const hot = s.state.inbox.filter((x) => x.type === "hot_deal"); assert.equal(hot.length, 1);
   assert.equal(hot[0].uid, "u9"); assert.equal(hot[0].data.compoundId, "c1"); assert.equal(hot[0].data.poster_phone, "0541234567"); assert.equal(hot[0].data.group_name, "מתווכי חיפה"); assert.equal(hot[0].data.poster_name, "יוסי מתווך");
   await post("/bridge/ack", { results: [{ id: hot[0].id, ok: false, error: "x" }] }, "bridge-secret"); await wait(20); assert.equal(sent.length, s0); // a failed group item is not reported to the group
+  // outside every compound but inside an agent's area: saved under that agent and sent to them privately, not to the group
+  script = [{ stop_reason: "tool_use", content: [{ type: "tool_use", id: "r4", name: "report_listing", input: { is_sale_listing: true, compound_id: "", address: "הרצל 5", city: "חיפה", price: 800000, rooms: 3 } }] }];
+  assert.equal(await res(gh("למכירה בהרצל 5 חיפה דירת 3 חדרים 800,000 ₪", "g6")), "group-queued"); await wait(80);
+  const ar = s.state.inbox.filter((x) => x.type === "area_deal"); assert.equal(ar.length, 1); assert.equal(ar[0].uid, "u3"); assert.equal(ar[0].data.group_name, "מתווכי חיפה");
+  assert.equal(sent.length, s0 + 1); assert.equal(sent.at(-1)[0], "972543334455@c.us"); assert.match(sent.at(-1)[1], /הרצל 5, חיפה/);
+  s.state.inbox.splice(s.state.inbox.indexOf(ar[0]), 1); s.state.areas = {};
   calls.length = 0; sent.length = 0; }
 // wrong instance ignored
 const wi = hook("972501112233", text("x"), "w1"); wi.instanceData.idInstance = 999; assert.equal((await (await post("/webhook", wi, "hook-secret")).json()).ignored, true);

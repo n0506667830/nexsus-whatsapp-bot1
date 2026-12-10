@@ -160,6 +160,8 @@ export const TOOLS = [
     input_schema: S({ deal_id: str("Deal id from search_deals"), to_phone: str("Recipient's phone number"), to_name: str("Recipient's first name, for the greeting"), with_documents: { type: "boolean", description: "Also send the property documents (tabu, lease and so on). Only when the sender explicitly asked for documents." } }, ["deal_id", "to_phone"]) },
   { name: "send_room_link", description: "Send one person a view-only WhatsApp link to the sender's personal deal room (the deals marked visible to outsiders; they can download each plan as a PDF there). Same rule for the recipient's phone as send_deal.",
     input_schema: S({ to_phone: str("Recipient's phone number"), to_name: str("Recipient's first name, for the greeting") }, ["to_phone"]) },
+  { name: "my_areas", description: "The sender's areas of specialisation: streets (with an optional house-number range) in a city. Every new listing that reaches the office from brokers' groups or forwarded ads and falls in one of them is sent to the sender on WhatsApp and saved under their name. action add needs city and street; remove needs the area's number from list.",
+    input_schema: S({ action: { type: "string", enum: ["add", "remove", "list"] }, city: str("City"), street: str("Street name, without a house number"), from_number: num("Lowest house number, if the area is only part of the street"), to_number: num("Highest house number"), number: num("For remove: the area's number in the list") }, ["action"]) },
   { name: "find_matches", description: "Deals that match one of the sender's investors, from the deal room's own matching engine.",
     input_schema: S({ investor: str("Investor alias or part of it") }, ["investor"]) },
   { name: "list_my_whatsapp_items", description: "What the sender saved through WhatsApp recently and whether it already entered the deal room.", input_schema: S({}) },
@@ -179,7 +181,33 @@ function localToUtc(s) { // "YYYY-MM-DD HH:MM" in Asia/Jerusalem -> epoch ms
 }
 const ownMedia = (b, ids) => (ids || []).filter((id) => state.media[id] && state.media[id].uid === mediaOwner(b));
 
+// ---------- agents' areas of specialisation ----------
+const stKey = (x) => normTxt(x).replace(/^(רחוב|רח|שדרות|שד|דרך|סמטת)\s+/, "").replace(/^ה(?=\S{3})/, "");
+const AREA_MAX = 30;
+export function areasFor(address, city) { // [{uid, area}] of every agent whose area holds this address
+  const c = normTxt(city), adr = normTxt(address), n = +(String(address || "").match(/\d+/) || [])[0] || 0, out = [];
+  if (!c || !adr) return out;
+  for (const [uid, list] of Object.entries(state.areas || {})) { if (!snapshot.profiles.some((p) => p.uid === uid)) continue;
+    const hit = list.find((r) => normTxt(r.city) === c && stKey(adr.replace(/\d+.*$/, "")).includes(stKey(r.street)) && (!(r.from || r.to) || (n && n >= (r.from || 1) && n <= (r.to || 9999))));
+    if (hit) out.push({ uid, area: hit }); }
+  return out;
+}
+const areaTxt = (r) => `${r.street}${r.from || r.to ? ` ${r.from || 1}-${r.to || "סוף"}` : ""}, ${r.city}`;
+function notifyAreas(hits, d, skipUid) { // one private message per agent; never a group
+  for (const h of hits) { if (h.uid === skipUid) continue; const p = snapshot.profiles.find((x) => x.uid === h.uid), to = p && normPhone(p.phone); if (!to) continue;
+    io.send(to + "@c.us", `מודעה חדשה באזור שלך (${areaTxt(h.area)}):\n${[d.address, d.city].filter(Boolean).join(", ")}${d.price ? `\nמחיר: ${Number(d.price).toLocaleString("en-US")} ₪` : ""}${d.rooms ? `\n${d.rooms} חדרים` : ""}${d.sqm ? `, ${d.sqm} מ״ר` : ""}${d.poster ? `\nמפרסם: ${d.poster}` : ""}\nהיא תופיע באפליקציה תוך עד שעה.`).catch((e) => console.error("area notify", e.message)); }
+}
 export function runTool(b, name, a, ctx) {
+  if (name === "my_areas") {
+    if (b.guest) return { error: "אזורי התמחות פתוחים רק לצוות הרשום" };
+    const list = ((state.areas ||= {})[b.uid] ||= []);
+    if (a.action === "add") {
+      if (!a.city || !a.street) return { error: "צריך עיר ורחוב" }; if (list.length >= AREA_MAX) return { error: `אפשר להגדיר עד ${AREA_MAX} אזורים` };
+      const r = { city: String(a.city).trim().slice(0, 40), street: String(a.street).replace(/\d+/g, "").trim().slice(0, 60), from: +a.from_number || 0, to: +a.to_number || 0 };
+      if (!list.some((x) => areaTxt(x) === areaTxt(r))) list.push(r); save();
+    } else if (a.action === "remove") { if (!(a.number >= 1 && a.number <= list.length)) return { error: "אין אזור עם המספר הזה" }; list.splice(a.number - 1, 1); save(); }
+    return { ok: true, areas: list.map((r, i) => `${i + 1}. ${areaTxt(r)}`) };
+  }
   a = a || {};
   if (b.guest && !GUEST_TOOLS.includes(name)) return { error: "הפעולה הזו פתוחה רק לצוות הרשום באפליקציה" };
   if (name === "save_deal") {
@@ -192,6 +220,7 @@ export function runTool(b, name, a, ctx) {
     if (!a.address && !a.city) return { error: "חסרים כתובת או עיר. אם נשלח רק קישור, בקש מהשולח להדביק את טקסט המודעה או צילום מסך שלה." };
     const link = /^https?:\/\/\S+$/i.test(a.link || "") ? a.link : undefined;
     const it = { id: newId("wa"), type: "market_deal", uid: b.uid, chatId: ctx.chatId, status: "new", at: Date.now(), raw: a.ad_text || ctx.raw, data: { ...a, link, media_ids: undefined }, media: ownMedia(b, a.media_ids) };
+    const hits = areasFor(a.address, a.city); if (hits.length) { it.data.areaUids = hits.map((h) => h.uid); notifyAreas(hits, { address: a.address, city: a.city, price: a.price, rooms: a.rooms, sqm: a.sqm }, b.uid); }
     state.inbox.push(it); return { ok: true, id: it.id, status: "נשמר לנכסי מתווכים ושוק חופשי. התוכנית העסקית, ציון NEXSUS ומחיר היעד ייבנו באפליקציה תוך עד שעה." };
   }
   if (name === "save_client") {
@@ -317,6 +346,7 @@ How to work:
 - One message can hold several updates. Handle each with its own tool call on the right record, and summarize all of them in one reply.
 - If the next message corrects or completes something you just saved, use update_pending_item with the id you got back. Do not create a duplicate.
 - Photos, videos and documents arrive as files with ids like m_ab12cd. Attach them to the item they belong to (a video of an apartment goes on its deal like a photo; on an existing deal use add_to_deal with doc_type "video"). When someone asks to see or get the video of a deal, use send_deal_video.
+- "My area is … street in …", "send me every listing on … street": my_areas (add, list, remove). Repeat back the list the tool returns.
 - "Send X the deal at …" means send_deal; "send X a link to my deal room" means send_room_link. The recipient is one person per call and needs a phone number: use a number the sender typed or a contact card they shared in this chat (it appears as [כרטיס איש קשר ששותף: name, טלפון …]). You cannot see the sender's phone contacts, so if you only have a name, ask them to share the contact card or type the number. Send at once when the deal and the number are clear, then say exactly what was sent and to which number. If files arrive with no explanation and nothing was saved in the last few messages, ask which deal they belong to. For a document, say what kind it looks like (נסח טאבו, חוזה שכירות, ארנונה and so on) and set doc_type accordingly.
 - End every action with a short line saying what was saved and its status, using the status the tool returned.
 - For questions about deals, use search_deals or find_matches and answer only from the results. The data is a copy that refreshes about once an hour; mention that only if it matters.
@@ -386,11 +416,12 @@ export function parseWebhook(w) {
 const normTxt = (x) => String(x || "").replace(/["'״׳`.,\-–]/g, " ").replace(/\s+/g, " ").replace(/קרית /g, "קריית ").replace(/טירת הכרמל/g, "טירת כרמל").replace(/ק\s?(מוצקין|ביאליק|ים|חיים|אתא)/g, "קריית $1").trim(); // common spellings of the same place
 const streetNames = (c) => String(c.streets || "").split(";").map((x) => x.replace(/[\d,\s]+$/, "").replace(/^\S*["״׳']\S*\s+/, "").trim()).filter(Boolean); // "street 2,4; other" -> names only
 export function groupWorthReading(text) { // cheap filter before any model call: long enough, has a number, names a city, neighbourhood or street that has a compound
-  const t = normTxt(text); if (t.length < 25 || !/\d/.test(t) || !(snapshot.compounds || []).length) return false;
-  const places = new Set(snapshot.compounds.flatMap((c) => [c.city, c.hood, ...streetNames(c)]).map(normTxt).filter((x) => x.length >= 3));
+  const t = normTxt(text); if (t.length < 25 || !/\d/.test(t) || (!(snapshot.compounds || []).length && !Object.keys(state.areas || {}).length)) return false;
+  const places = new Set([...snapshot.compounds.flatMap((c) => [c.city, c.hood, ...streetNames(c)]), ...Object.values(state.areas || {}).flat().map((r) => r.street)].map(normTxt).filter((x) => x.length >= 3));
   return [...places].some((x) => t.includes(x));
 }
 const GROUP_SYSTEM = `You read one message posted in an Israeli real-estate brokers' WhatsApp group and decide whether it is a listing of a property FOR SALE that lies inside one of the urban-renewal compounds listed below. You never reply to the group; you only call report_listing exactly once.
+- Always fill address and city when the message is a sale listing, also when no compound fits (take the city from the group name when the message has none): the office also routes listings by street.
 - A listing offers a specific property for sale (address or at least street, usually price, rooms, size). Requests ("מחפש", "דרוש"), rentals, general chatter, ads for services and courses are not listings.
 - Each compound line may end with its streets: "street n1,n2; other street". Match when the city matches AND the street is in that list (ignore prefixes like רחוב/שדרות/דרך and a leading ה) AND the house number is in the street's numbers or between its lowest and highest. A listed street with no numbers matches only when the message gives no house number. If the compound has no street list, use its name (street and number range). A message that names the compound or its plan explicitly also matches.
 - The city may come from the message or from the group name. When neither names a city, match only if street and house number are both in a compound's list and no other compound has that street. A matching neighbourhood alone is never enough: then leave compound_id empty.
@@ -403,15 +434,24 @@ export async function readGroupMessage(m) {
   const res = await io.claude.messages.create({ model: CFG.groupModel, max_tokens: 700, system: [{ type: "text", text: GROUP_SYSTEM + "\n\nCompounds (id | name | city | neighbourhood | streets):\n" + list, cache_control: { type: "ephemeral" } }],
     tools: [GROUP_TOOL], messages: [{ role: "user", content: (m.groupName ? `Group name: ${String(m.groupName).slice(0, 80)}\n\n` : "") + m.text.slice(0, 3000) }] });
   const a = res.content.find((x) => x.type === "tool_use" && x.name === "report_listing")?.input;
-  if (!a || !a.is_sale_listing || !a.compound_id) return "no";
-  const c = snapshot.compounds.find((x) => x.id === a.compound_id); if (!c || (!a.address && !a.city)) return "no";
+  if (!a || !a.is_sale_listing) return "no";
+  const c = a.compound_id ? snapshot.compounds.find((x) => x.id === a.compound_id) : null;
+  const hits = areasFor(a.address, a.city || c?.city || ""); // an agent's area is checked in code, on the address the model read
+  if (!c && !hits.length) return "no"; if (!a.address && !a.city) return "no";
+  if (!c) { // not in a compound, but inside an agent's area: a market listing under that agent's name
+    const key = normTxt(`${a.address || ""} ${a.city || ""} ${a.price || ""} ${a.rooms || ""}`), hot = (state.hot ||= {}); if (hot[key]) return "dup-listing"; hot[key] = Date.now();
+    state.inbox.push({ id: newId("wa"), type: "area_deal", uid: hits[0].uid, chatId: m.chatId, status: "new", at: Date.now(), raw: m.text.slice(0, 4000), media: [],
+      data: { address: a.address, city: a.city, price: a.price, rooms: a.rooms, sqm: a.sqm, floor: a.floor, notes: a.notes, areaUids: hits.map((h) => h.uid), poster_name: m.senderName, poster_phone: digits(a.contact_phone) || m.phone, group_name: m.groupName } });
+    notifyAreas(hits, { address: a.address, city: a.city, price: a.price, rooms: a.rooms, sqm: a.sqm, poster: [m.senderName, digits(a.contact_phone) || m.phone].filter(Boolean).join(" ") }); save(); return "saved-area";
+  }
   const owner = snapshot.profiles.find((x) => x.rank === MGMT[0]) || snapshot.profiles.find((x) => MGMT.includes(x.rank)); if (!owner) return "no-owner";
   const key = normTxt(`${a.address || ""} ${a.city || c.city} ${a.price || ""} ${a.rooms || ""}`), hot = (state.hot ||= {});
   if (hot[key]) return "dup-listing"; // the same ad reposted, in this group or another
   hot[key] = Date.now();
   state.inbox.push({ id: newId("wa"), type: "hot_deal", uid: owner.uid, chatId: m.chatId, status: "new", at: Date.now(), raw: m.text.slice(0, 4000), media: [],
-    data: { address: a.address, city: a.city || c.city, price: a.price, rooms: a.rooms, sqm: a.sqm, floor: a.floor, notes: a.notes, compoundId: c.id, compoundName: c.name,
+    data: { address: a.address, city: a.city || c.city, price: a.price, rooms: a.rooms, sqm: a.sqm, floor: a.floor, notes: a.notes, compoundId: c.id, compoundName: c.name, areaUids: hits.length ? hits.map((h) => h.uid) : undefined,
       poster_name: m.senderName, poster_phone: digits(a.contact_phone) || m.phone, group_name: m.groupName } });
+  notifyAreas(hits, { address: a.address, city: a.city || c.city, price: a.price, rooms: a.rooms, sqm: a.sqm, poster: [m.senderName, digits(a.contact_phone) || m.phone].filter(Boolean).join(" ") });
   save(); return "saved";
 }
 function onGroup(m) {
