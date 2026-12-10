@@ -69,3 +69,11 @@ model (`GROUP_MODEL`) then decides whether it is a for-sale listing inside one o
 inbox item of type `hot_deal` with `data: {address, city, price, rooms, sqm, floor, notes, compoundId, compoundName,
 poster_name, poster_phone, group_name}`, owned by the CEO. Reposts of the same ad are dropped for 45 days. At most
 400 group messages a day reach the model. `GROUPS=off` turns the feature off.
+
+## Agents' areas
+
+A registered team member tells the bot their areas of specialisation (city, street, optional house-number range; tool `my_areas`).
+The areas are kept in the server state. A listing read in a brokers' group or forwarded as an ad that falls inside an area is
+sent to that agent in a private WhatsApp message. Outside every compound it reaches the inbox as type `area_deal`
+(`uid` = the first matching agent, `data.areaUids` = all of them; same fields as `hot_deal` without the compound); inside a
+compound it stays a `hot_deal` with `data.areaUids` added. Forwarded ads (`market_deal`) get `data.areaUids` too.
