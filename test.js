@@ -61,6 +61,8 @@ calls.length = 0; sent.length = 0;
   assert.equal(await res(gh("בוקר טוב לכולם", "g1")), "group-skip"); assert.equal(await res(gh("למכירה דירה יפה ברעננה 3 חדרים 2,000,000", "g2")), "group-skip");
   await post("/bridge/snapshot", { ...snap, compounds: [{ id: "c2", name: "x", city: "קריית ים", hood: "" }, { id: "c3", name: "y", city: "טירת הכרמל", hood: "" }] }, "bridge-secret");
   assert.ok(s.groupWorthReading("למכירה בקרית ים דירת 3 חדרים 900,000")); assert.ok(s.groupWorthReading("למכירה בטירת כרמל דירת 3 חדרים 900,000")); assert.ok(!s.groupWorthReading("למכירה בעכו דירת 3 חדרים 900,000"));
+  await post("/bridge/snapshot", { ...snap, compounds: [{ id: "c4", name: "מתחם", city: "חיפה", hood: "", streets: 'ד"ר פייזר 3,4; ניסנבוים 2,4' }] }, "bridge-secret"); // a street alone is enough to read the message
+  assert.ok(s.groupWorthReading("למכירה בניסנבוים 4 דירת 3 חדרים 900,000")); assert.ok(s.groupWorthReading("למכירה בדר פייזר 3, 4 חדרים 1,200,000")); assert.ok(!s.groupWorthReading("למכירה בהרצל 4 דירת 3 חדרים 900,000"));
   await post("/bridge/snapshot", { ...snap, compounds: [{ id: "c1", name: "ברנר 2-18", city: "חיפה", hood: "רמות רמז" }] }, "bridge-secret");
   const n0 = calls.length, s0 = sent.length;
   script = [{ stop_reason: "tool_use", content: [{ type: "tool_use", id: "r1", name: "report_listing", input: { is_sale_listing: true, compound_id: "c1", address: "ברנר 12", city: "חיפה", price: 1100000, rooms: 3, contact_phone: "054-1234567" } }] },
