@@ -72,6 +72,8 @@ poster_name, poster_phone, group_name}`, owned by the CEO. Reposts of the same a
 
 ### Answering in a group
 
+A written group message also calls the bot when the word "עומר" (or "omer") appears anywhere in it. Voice notes in a group follow `GROUP_VOICE`: `team` (default) answers every recording of a registered team member, `named` only when the name is said in it, `all` answers anyone's recording (strangers' audio is then downloaded and transcribed), `off` none.
+
 The bot writes in a group only as an answer to a message that starts with its name ("נקסוס", "nexsus" or "nexus"), through
 `sendGroup`, quoting the question. Everything else (`send`, files, reminders, notifications) still refuses non-private chats.
 In a group everyone reads the answer, so the tool set is small: a registered team member can search published deals and

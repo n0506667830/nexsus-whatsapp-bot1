@@ -21,6 +21,7 @@ export const CFG = {
   openAccess: env.OPEN_ACCESS !== "off", // any phone may submit and see published deals
   groups: env.GROUPS !== "off", // listen silently in WhatsApp groups for listings inside urban-renewal compounds
   groupChat: env.GROUP_CHAT !== "off", // answer in a group, only a message that starts with the bot's name
+  groupVoice: ["team", "named", "all", "off"].includes(env.GROUP_VOICE) ? env.GROUP_VOICE : "team", // whose group voice notes are answered
   groupModel: env.GROUP_MODEL || "claude-haiku-5-5",
 
   transcribeKey: env.TRANSCRIBE_KEY || "",
@@ -380,7 +381,7 @@ const GUEST_SYSTEM = `The sender of this conversation is NOT a registered team m
 - They may send a property (save_deal) or their own or a client's details (save_client); it goes to the NEXSUS office for review. Tell them the office received it, using the status the tool returned.
 - They may ask about available deals: use search_deals and share only what it returns (address, city, price, type, short summary and the three NEXSUS scores), and send the video of such a deal with send_deal_video when asked. Never mention owners, brokers' names or phones, investors, clients, matches or anything about the office's money.
 - Anything else (updating existing deals or clients, matches, reminders, their items list) is for registered team members: say that team members get full access by adding their phone number to their profile in the app.`;
-const GROUP_CHAT_SYSTEM = `This message was written in a WhatsApp GROUP and addressed to you by name. Every member of the group reads your answer, including people outside the office.
+const GROUP_CHAT_SYSTEM = `This message was written in a WhatsApp GROUP and addressed to you by name (the group calls you "עומר" or "נקסוס"; the name may appear anywhere in the message, or the message may be a transcribed voice note with no name at all). If the message is plainly not a question or request for you (people talking to each other), answer in one short friendly line or ask what they need. Every member of the group reads your answer, including people outside the office.
 - Answer in one short message, in Hebrew, only what was asked.
 - You may search available deals (search_deals) and share address, city, price, type, a short summary and the three NEXSUS scores. A registered team member may also save a property they describe (save_deal, save_market_listing).
 - Never write in the group: clients, investors, owners, brokers' or posters' names and phones, fees, matches, reminders, drafts, anything about the office's money or internal status.
@@ -440,20 +441,23 @@ export function parseWebhook(w) {
 }
 
 // ---------- groups: listen for listings; answer only a message that starts with the bot's name ----------
-const ADDRESSED = /^[\s@]*(נקסוס|nexsus|nexus)(?=[\s,:.!?\-]|$)/i;
-const VOICE_ADDRESSED = /^[\s,.!?\-]*(היי|הי|שלום|אהלן)?[\s,.!?\-]*(נקסוס|נקסס|נכסוס|נקזוס|נקסוז|nexsus|nexus)[\s,.:!?\-]*/i; // how a transcript may spell the name
-function onGroupVoice(m) { // a team member's voice note in a group: transcribed, and answered only when it opens with the bot's name
-  const b = brokerByPhone(m.phone); if (!b || !CFG.transcribeKey) return "group-skip";
+const LEAD = /^[\s@]*(נקסוס|nexsus|nexus|עומר|omer)(?=[\s,:.!?\-]|$)/i; // the name at the start is cut off the question
+const OMER = /(^|[^א-תa-z])(עומר|omer)(?![א-תa-z])/i; // "עומר" anywhere in the message calls the bot
+const ADDRESSED = { test: (t) => LEAD.test(t || "") || OMER.test(t || "") };
+const VOICE_NAMED = /(^|[^א-תa-z])(נקסוס|נקסס|נכסוס|נקזוס|נקסוז|nexsus|nexus|עומר|עומאר|עמר|omer)(?![א-תa-z])/i; // GROUP_VOICE=named: the name anywhere in the recording
+const VOICE_ADDRESSED = /^[\s,.!?\-]*(היי|הי|שלום|אהלן)?[\s,.!?\-]*(נקסוס|נקסס|נכסוס|נקזוס|נקסוז|nexsus|nexus|עומר|עומאר|omer)[\s,.:!?\-]*/i; // how a transcript may spell the name
+function onGroupVoice(m) { // a voice note in a group. GROUP_VOICE: team (default) = every recording of a team member is answered; named = a team member's, only when the name is said; all = anyone's; off
+  const b = brokerByPhone(m.phone), mode = CFG.groupVoice; if (!CFG.transcribeKey || mode === "off" || (!b && mode !== "all")) return "group-skip";
   const u = (state.usage["gv" + m.chatId] ||= { day: "", n: 0 }); if (u.day !== dayKey()) { u.day = dayKey(); u.n = 0; } if (++u.n > GROUP_REPLY_CAP) return "group-ask-capped";
   const run = (chains.get("gvoice") || Promise.resolve()).then(async () => {
-    const tx = await io.transcribe(await io.download(m.file.url), m.file.mime, m.file.name); if (!tx || !VOICE_ADDRESSED.test(tx)) return note("group voice", "not for the bot");
+    const tx = await io.transcribe(await io.download(m.file.url), m.file.mime, m.file.name); if (!tx || (mode === "named" && !VOICE_NAMED.test(tx))) return note("group voice", "not for the bot");
     const r = onGroupAsk({ ...m, text: "נקסוס " + tx.replace(VOICE_ADDRESSED, "") }); groupStats[r] = (groupStats[r] || 0) + 1; note("group voice", r);
   }).catch((e) => { note("group voice error", e?.message || e); console.error("group voice", e?.message || e); }); chains.set("gvoice", run);
   return "group-voice";
 }
 function onGroupAsk(m) {
   const base = brokerByPhone(m.phone) || guestFor(m.phone); if (!base) return "group-ask-closed";
-  const q = m.text.replace(ADDRESSED, "").replace(/^[\s,:.!?\-]+/, "").trim(); if (q.length < 2) return "group-ask-empty";
+  const q = m.text.replace(LEAD, "").replace(/^[\s,:.!?\-]+/, "").trim(); if (q.length < 2) return "group-ask-empty";
   const day = dayKey(), cnt = (k) => { const u = (state.usage[k] ||= { day: "", n: 0 }); if (u.day !== day) { u.day = day; u.n = 0; } return ++u.n; };
   if (cnt("gc" + m.chatId) > GROUP_REPLY_CAP) { save(); return "group-ask-capped"; } // per group and day, so the number is not flagged for flooding
   if (base.guest && cnt("guests") > GUESTS_TOTAL_CAP) { save(); return "group-ask-capped"; }

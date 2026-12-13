@@ -148,7 +148,17 @@ calls.length = 0; sent.length = 0;
   s.CFG.transcribeKey = "k"; s.io.transcribe = async () => "נקסוס, מה יש בחיפה"; script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "אין כרגע." }] }]; calls.length = 0;
   assert.equal(await res(voice("g12")), "group-skip"); // not a team member: never transcribed
   assert.equal(await res(voice("g13", "972543334455")), "group-voice"); await wait(150); assert.equal(gsent.length, 3); assert.equal(gsent[2][2], "g13"); assert.match(calls[0].messages.at(-1).content, /מה יש בחיפה/);
-  s.io.transcribe = async () => "דיברתי עם הלקוח על נקסוס"; assert.equal(await res(voice("g14", "972543334455")), "group-voice"); await wait(80); assert.equal(gsent.length, 3);
+  // default mode "team": a team member's recording is answered even with no name in it
+  script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "בסדר." }] }]; s.io.transcribe = async () => "מה חדש בקריית אתא"; assert.equal(await res(voice("g14", "972543334455")), "group-voice"); await wait(150); assert.equal(gsent.length, 4);
+  // mode "named": only when the name is said, anywhere in the recording
+  s.CFG.groupVoice = "named"; s.io.transcribe = async () => "דיברתי עם הלקוח אתמול"; assert.equal(await res(voice("g15", "972543334455")), "group-voice"); await wait(80); assert.equal(gsent.length, 4);
+  script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "כן." }] }]; s.io.transcribe = async () => "תגיד עומר מה יש בחיפה"; assert.equal(await res(voice("g16", "972543334455")), "group-voice"); await wait(150); assert.equal(gsent.length, 5);
+  // mode "all": a stranger's recording is answered too; "off": nobody's
+  s.CFG.groupVoice = "all"; script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "כן." }] }]; s.io.transcribe = async () => "מה יש בחיפה"; assert.equal(await res(voice("g17")), "group-voice"); await wait(150); assert.equal(gsent.length, 6);
+  s.CFG.groupVoice = "off"; assert.equal(await res(voice("g18", "972543334455")), "group-skip"); s.CFG.groupVoice = "team";
+  // "עומר" anywhere in a written group message calls the bot; inside another word it does not
+  script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "כן." }] }]; calls.length = 0; assert.equal(await res(ask("מה יש בחיפה עומר?", "g19", "972543334455")), "group-ask"); await wait(150); assert.equal(gsent.length, 7); assert.match(calls[0].messages.at(-1).content, /מה יש בחיפה עומר/);
+  assert.equal(await res(ask("עומר", "g20", "972543334455")), "group-ask-empty"); assert.notEqual(await res(ask("זה בשכונת עומרים ליד הים", "g21", "972543334455")), "group-ask");
   s.io.transcribe = tr0; s.CFG.transcribeKey = ""; delete s.io.sendGroup;
   calls.length = 0; sent.length = 0; }
 // wrong instance ignored
