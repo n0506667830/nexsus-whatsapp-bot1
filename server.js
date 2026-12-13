@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 
 const env = process.env;
-const CFG = {
+export const CFG = {
   greenUrl: (env.GREEN_API_URL || "").replace(/\/$/, ""),
   greenMedia: (env.GREEN_MEDIA_URL || (env.GREEN_API_URL || "").replace(".api.", ".media.")).replace(/\/$/, ""), // host for file uploads
   greenId: env.GREEN_ID_INSTANCE || "",
@@ -441,6 +441,16 @@ export function parseWebhook(w) {
 
 // ---------- groups: listen for listings; answer only a message that starts with the bot's name ----------
 const ADDRESSED = /^[\s@]*(נקסוס|nexsus|nexus)(?=[\s,:.!?\-]|$)/i;
+const VOICE_ADDRESSED = /^[\s,.!?\-]*(היי|הי|שלום|אהלן)?[\s,.!?\-]*(נקסוס|נקסס|נכסוס|נקזוס|נקסוז|nexsus|nexus)[\s,.:!?\-]*/i; // how a transcript may spell the name
+function onGroupVoice(m) { // a team member's voice note in a group: transcribed, and answered only when it opens with the bot's name
+  const b = brokerByPhone(m.phone); if (!b || !CFG.transcribeKey) return "group-skip";
+  const u = (state.usage["gv" + m.chatId] ||= { day: "", n: 0 }); if (u.day !== dayKey()) { u.day = dayKey(); u.n = 0; } if (++u.n > GROUP_REPLY_CAP) return "group-ask-capped";
+  const run = (chains.get("gvoice") || Promise.resolve()).then(async () => {
+    const tx = await io.transcribe(await io.download(m.file.url), m.file.mime, m.file.name); if (!tx || !VOICE_ADDRESSED.test(tx)) return note("group voice", "not for the bot");
+    const r = onGroupAsk({ ...m, text: "נקסוס " + tx.replace(VOICE_ADDRESSED, "") }); groupStats[r] = (groupStats[r] || 0) + 1; note("group voice", r);
+  }).catch((e) => { note("group voice error", e?.message || e); console.error("group voice", e?.message || e); }); chains.set("gvoice", run);
+  return "group-voice";
+}
 function onGroupAsk(m) {
   const base = brokerByPhone(m.phone) || guestFor(m.phone); if (!base) return "group-ask-closed";
   const q = m.text.replace(ADDRESSED, "").replace(/^[\s,:.!?\-]+/, "").trim(); if (q.length < 2) return "group-ask-empty";
@@ -506,7 +516,7 @@ function onGroup(m) {
 export function onIncoming(m) {
   if (state.seen.includes(m.id)) return "dup";
   state.seen.push(m.id); state.seen = state.seen.slice(-500);
-  if (m.group) { const r = CFG.groupChat && ADDRESSED.test(m.text) ? onGroupAsk(m) : onGroup(m); groupStats[r] = (groupStats[r] || 0) + 1; groupStats.last = new Date().toISOString(); return r; } // a group gets an answer only through onGroupAsk
+  if (m.group) { const r = CFG.groupChat && ADDRESSED.test(m.text) ? onGroupAsk(m) : CFG.groupChat && m.type === "audioMessage" && m.file ? onGroupVoice(m) : onGroup(m); groupStats[r] = (groupStats[r] || 0) + 1; groupStats.last = new Date().toISOString(); return r; } // a group gets an answer only through onGroupAsk
   const b = brokerByPhone(m.phone) || guestFor(m.phone);
   if (!b) { // unknown number: one short notice a day, no data, no Claude call
     if (state.strangers[m.phone] !== dayKey()) { state.strangers[m.phone] = dayKey(); save(); io.send(m.chatId, "השירות הזה מיועד לצוות NEXSUS בלבד. אם אתה מהצוות, הוסף את מספר הטלפון שלך בפרופיל ב\"האזור שלי\" באפליקציה ונסה שוב בעוד רבע שעה.").catch(() => {}); }
@@ -700,7 +710,7 @@ const json = (res, code, v) => { res.writeHead(code, { "content-type": "applicat
 export async function handle(req, res) {
   const url = new URL(req.url, "http://x"), p = url.pathname;
   try {
-    if (p === "/health") return json(res, 200, { ok: true, snapshotAgeMin: snapshot.at ? Math.round((Date.now() - snapshot.at) / 6e4) : null, pending: state.inbox.filter((x) => x.status === "new").length, direct: directOn(), ...(directOn() ? { syncAgeSec: lastSync ? Math.round((Date.now() - lastSync) / 1e3) : null, syncError: syncErr || undefined } : {}) });
+    if (p === "/health") return json(res, 200, { ok: true, snapshotAgeMin: snapshot.at ? Math.round((Date.now() - snapshot.at) / 6e4) : null, pending: state.inbox.filter((x) => x.status === "new").length, direct: directOn(), voice: !!CFG.transcribeKey, ...(directOn() ? { syncAgeSec: lastSync ? Math.round((Date.now() - lastSync) / 1e3) : null, syncError: syncErr || undefined } : {}) });
     if (p === "/webhook" && req.method === "POST") {
       if (!safeEq(bearer(req), CFG.webhookToken)) return json(res, 401, { error: "unauthorized" });
       const w = await body(req);
