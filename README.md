@@ -70,6 +70,14 @@ inbox item of type `hot_deal` with `data: {address, city, price, rooms, sqm, flo
 poster_name, poster_phone, group_name}`, owned by the CEO. Reposts of the same ad are dropped for 45 days. At most
 400 group messages a day reach the model. `GROUPS=off` turns the feature off.
 
+### Answering in a group
+
+The bot writes in a group only as an answer to a message that starts with its name ("נקסוס", "nexsus" or "nexus"), through
+`sendGroup`, quoting the question. Everything else (`send`, files, reminders, notifications) still refuses non-private chats.
+In a group everyone reads the answer, so the tool set is small: a registered team member can search published deals and
+save a property; an unregistered member can only search published deals. Search in a group always uses the public view
+(no drafts, no owners). Up to 40 answers per group a day, plus the usual per-sender caps. `GROUP_CHAT=off` turns it off.
+
 ## Agents' areas
 
 A registered team member tells the bot their areas of specialisation (city, street, optional house-number range; tool `my_areas`).
