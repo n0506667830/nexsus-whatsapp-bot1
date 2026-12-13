@@ -201,6 +201,51 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
   const r2 = s.runTool(u1, "save_market_listing", { city: "חיפה", link: "javascript:alert(1)" }, { chatId: "c", raw: "x" }); assert.equal(s.state.inbox.find((x) => x.id === r2.id).data.link, undefined);
   assert.ok(s.runTool(u1, "save_market_listing", { link: "https://www.yad2.co.il/item/abc" }, { chatId: "c" }).error);
   assert.ok(s.runTool(s.guestFor("050-0000000"), "save_market_listing", { city: "חיפה" }, { chatId: "c" }).error); }
+// direct link to the site: items go in by themselves, the bot's data comes from the site, match messages go out once
+{ const realFetch = globalThis.fetch, rpc = [], up = []; let fail = ""; for (const x of s.state.inbox) if (x.status === "new") x.status = "done"; // leftovers of the checks above
+  const site = { profiles: [{ uid: "u1", name: "דני", rank: "ברוקר", phone: "050-1112233", mentorId: "u2", code: "abc" }, { uid: "u2", name: "אוהד", rank: "מנטור", phone: "0522223344" }, { uid: "ux", name: "חסום", phone: "0500000000" }], blocked: ["ux"],
+    deals: [{ id: "d1", ownerId: "u1", address: "אצ״ל 23", city: "טירת כרמל", price: 1150000, docs: { tabu: "a".repeat(32) }, videos: [{ id: "b".repeat(32), name: "v.mp4" }] }], investors: [{ id: "i1", ownerId: "u1", alias: "משה כ" }],
+    matches: [{ id: "d1__i1", investorId: "i1", dealIds: ["d1"], toSend: true, notify: { deal: { uid: "u1", status: "pending", text: "נמצאה התאמה" }, inv: { uid: "u2", status: "sent", text: "x" } } }] };
+  globalThis.fetch = async (u, o = {}) => { u = String(u); if (!u.startsWith("https://proj.supabase.co")) return realFetch(u, o);
+    if (u.includes("/storage/")) { if (o.method === "HEAD") return new Response(null, { headers: { "content-type": "application/pdf" } }); up.push([u, o.headers["content-type"], o.headers.authorization]); return new Response("{}"); }
+    const fn = u.split("/rpc/")[1], a = JSON.parse(o.body); assert.equal(a.tok, "bot-secret"); assert.equal(o.headers.apikey, "pk"); rpc.push([fn, a]);
+    if (fail && fn === fail) return new Response(JSON.stringify({ message: "boom" }), { status: 400 });
+    const out = { bot_snapshot: site, compounds_list: [{ id: "c1", name: "ברנר", city: "חיפה", streets: { "ברנר": [2, 4], "הגפן": [] } }], bot_upload_ticket: "c".repeat(32), bot_share_link: "https://site.example/#c-tok", bot_put: a.doc_id, market_put: a.deal_id }[fn];
+    return new Response(JSON.stringify(out === undefined ? "ok" : out)); };
+  assert.equal((await post("/bridge/direct", { url: "http://proj.supabase.co", apikey: "pk", tok: "bot-secret" }, "bridge-secret")).status, 400); assert.equal((await post("/bridge/direct", { url: "https://evil.example", apikey: "pk", tok: "t" }, "bridge-secret")).status, 400);
+  sent.length = 0; const on = await (await post("/bridge/direct", { url: "https://proj.supabase.co", apikey: "pk", tok: "bot-secret", site: "https://site.example" }, "bridge-secret")).json(); assert.equal(on.synced, true);
+  const h = await (await fetch(base + "/health")).json(); assert.equal(h.direct, true); assert.ok(!JSON.stringify(h).includes("bot-secret"));
+  assert.deepEqual(s.snapshot.profiles.map((x) => x.uid), ["u1", "u2"]); assert.equal(s.snapshot.profiles[0].room, "https://site.example/#s-abc"); assert.equal(s.snapshot.compounds[0].streets, "ברנר 2,4; הגפן");
+  const sd = s.snapshot.deals[0]; assert.equal(sd.clientLink, "https://site.example/#c-tok"); assert.equal(sd.docFiles[0].name, "נסח טאבו.pdf"); assert.match(sd.videos[0].url, /assets\/b{32}$/); assert.equal(s.snapshot.assetHeaders.apikey, "pk");
+  assert.deepEqual(sent, [["972501112233@c.us", "נמצאה התאמה"]]); assert.deepEqual(rpc.find((x) => x[0] === "bot_match_notify")[1], { tok: "bot-secret", match_id: "d1__i1", side: "deal", status: "sent", err: "" });
+  await s.syncNow(); assert.equal(sent.length, 1); // the match message is not repeated
+  // the bridge's snapshot now only brings scores
+  await post("/bridge/snapshot", { profiles: [], deals: [{ id: "d1", score: 90, scores: { ur: 10, pr: 90, cf: 50 } }] }, "bridge-secret"); assert.equal(s.snapshot.deals[0].score, 90); assert.equal(s.snapshot.profiles.length, 2);
+  // a new deal with a photo and a video, then a document on an existing deal
+  const b1 = s.brokerByPhone("972501112233"), fsm = await import("node:fs"), pth = await import("node:path");
+  for (const [id, mime] of [["m_a1", "image/jpeg"], ["m_a2", "video/mp4"], ["m_a3", "application/pdf"]]) { fsm.writeFileSync(pth.join(process.env.DATA_DIR, "media", id), "x"); s.state.media[id] = { uid: "u1", mime, name: id, size: 1, at: Date.now() }; }
+  const r1 = s.runTool(b1, "save_deal", { address: "הגפן 4", city: "נשר", price: 1000000, rooms: 3, sqm: 70, rent: 3000, exit_price: 1200000, contact_name: "יוסי", notes: "משופצת", media_ids: ["m_a1", "m_a2"] }, { chatId: "972501112233@c.us", raw: "דירה בגפן 4" });
+  assert.match(r1.status, /תוך כשתי דקות/); assert.equal(await s.flush(60e3), 0); // still inside the correction window
+  const r2 = s.runTool(b1, "add_to_deal", { deal_id: "d1", media_ids: ["m_a3"], doc_type: "arnona", stage: "nego" }, { chatId: "972501112233@c.us", raw: "" });
+  rpc.length = 0; assert.equal(await s.flush(0), 2);
+  const put = rpc.find((x) => x[0] === "bot_put")[1]; assert.equal(put.c, "deals"); assert.equal(put.doc_id, r1.id);
+  assert.equal(put.d.ownerId, "u1"); assert.equal(put.d.city, "נשר"); assert.equal(put.d.propSqm, 70); assert.equal(put.d.s1p, 1200000); assert.equal(put.d.s1m, 12); assert.equal(put.d.agentName, "דני"); assert.deepEqual(put.d.photos, ["c".repeat(32)]); assert.equal(put.d.videos[0].type, "video/mp4");
+  assert.equal(put.d.notes, "משופצת"); assert.match(put.d.qText, /איש קשר: יוסי/); assert.ok(!JSON.stringify(put.d.notes).includes("יוסי")); // the contact stays out of the text clients see
+  assert.deepEqual(rpc.find((x) => x[0] === "bot_deal_patch")[1], { tok: "bot-secret", uid: "u1", deal_id: "d1", p: { docs: { arnona: "c".repeat(32) }, flow: "nego" } });
+  assert.equal(up.length, 3); assert.equal(up[0][2], "Bearer pk"); assert.ok(s.state.inbox.filter((x) => [r1.id, r2.id].includes(x.id)).every((x) => x.status === "done")); assert.ok(!s.state.media.m_a1);
+  // a group listing and an outside broker's listing
+  s.state.inbox.push({ id: "wa_hot1", type: "hot_deal", uid: "u2", chatId: "1@g.us", status: "new", at: 1, raw: "מודעה", media: [], data: { address: "ברנר 2", city: "חיפה", price: 5, compoundId: "c1", compoundName: "ברנר", poster_name: "מתווך", poster_phone: "0541", group_name: "קבוצה" } });
+  const r3 = s.runTool(b1, "save_market_listing", { address: "הרצל 1", city: "חיפה", source: "yad2", link: "https://yad2.example/1" }, { chatId: "972501112233@c.us", raw: "מודעה" });
+  rpc.length = 0; assert.equal(await s.flush(0), 2); const mk = rpc.filter((x) => x[0] === "market_put").map((x) => x[1]);
+  assert.equal(mk[0].deal_id, "wa_hot1"); assert.equal(mk[0].d.hot, true); assert.equal(mk[0].d.compoundId, "c1"); assert.equal(mk[0].d.marketSrc, "קבוצת מתווכים"); assert.equal(mk[0].d.coopPhone, "0541"); assert.equal(mk[0].d.review, "ok");
+  assert.equal(mk[1].deal_id, r3.id); assert.equal(mk[1].d.marketSrc, "יד 2"); assert.equal(mk[1].d.review, "pending"); assert.equal(mk[1].d.marketLink, "https://yad2.example/1");
+  // a failure is retried, and after the fourth try the sender is told
+  const r4 = s.runTool(b1, "save_client", { kind: "investor", name: "רות", phone: "0501", equity: 500000 }, { chatId: "972501112233@c.us", raw: "" }); fail = "bot_put"; sent.length = 0;
+  for (let i = 0; i < 3; i++) assert.equal(await s.flush(0), 0); assert.equal(s.state.inbox.find((x) => x.id === r4.id).status, "new"); assert.equal(sent.length, 0);
+  await s.flush(0); assert.equal(s.state.inbox.find((x) => x.id === r4.id).status, "failed"); assert.match(sent[0][1], /לא הצלחתי/);
+  // off again: nothing is sent to the site
+  assert.equal((await (await post("/bridge/direct", {}, "bridge-secret")).json()).direct, false); assert.equal(await s.flush(0), 0); assert.equal(await s.syncNow(), false);
+  globalThis.fetch = realFetch; await post("/bridge/snapshot", snap, "bridge-secret"); sent.length = 0; calls.length = 0; }
 // Claude failure -> broker is told nothing was saved
 s.io.claude.messages.create = async () => { throw new Error("down"); }; sent.length = 0;
 await post("/webhook", hook("972501112233", text("דירה בחיפה"), "f1"), "hook-secret"); await wait(150);

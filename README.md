@@ -85,3 +85,16 @@ The areas are kept in the server state. A listing read in a brokers' group or fo
 sent to that agent in a private WhatsApp message. Outside every compound it reaches the inbox as type `area_deal`
 (`uid` = the first matching agent, `data.areaUids` = all of them; same fields as `hot_deal` without the compound); inside a
 compound it stays a `hot_deal` with `data.areaUids` added. Forwarded ads (`market_deal`) get `data.areaUids` too.
+
+## Direct link to the site
+
+`POST /bridge/direct {url, apikey, tok, site}` (bridge token) links the server straight to the site's Supabase project; `{}` turns it
+off. The values stay in `direct.json` on the volume and no endpoint returns them. While it is on:
+
+- every saved item goes into the site by itself about 90 seconds after it was saved (`SETTLE_MS`; a correction restarts the wait),
+  with its files uploaded through one-use tickets. A failed item is retried and after the fourth failure the sender is told;
+- the bot's copy of people, deals, investors, matches and compounds is read from the site every minute, and match messages are
+  sent once and reported back;
+- `POST /bridge/snapshot` only brings the scores the bridge computes; deal PDFs still come through `/bridge/pdf`.
+
+`GET /health` shows `direct`, `syncAgeSec` and the last sync error.
