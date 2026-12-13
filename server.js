@@ -21,7 +21,7 @@ export const CFG = {
   openAccess: env.OPEN_ACCESS !== "off", // any phone may submit and see published deals
   groups: env.GROUPS !== "off", // listen silently in WhatsApp groups for listings inside urban-renewal compounds
   groupChat: env.GROUP_CHAT !== "off", // answer in a group, only a message that starts with the bot's name
-  groupVoice: ["team", "named", "all", "off"].includes(env.GROUP_VOICE) ? env.GROUP_VOICE : "team", // whose group voice notes are answered
+  groupVoice: ["team", "named", "all", "off"].includes(env.GROUP_VOICE) ? env.GROUP_VOICE : "all", // whose group voice notes are answered (all = anyone's, nadav's choice 2026-12-13)
   groupModel: env.GROUP_MODEL || "claude-haiku-5-5",
 
   transcribeKey: env.TRANSCRIBE_KEY || "",
@@ -446,7 +446,7 @@ const OMER = /(^|[^א-תa-z])(עומר|omer)(?![א-תa-z])/i; // "עומר" anyw
 const ADDRESSED = { test: (t) => LEAD.test(t || "") || OMER.test(t || "") };
 const VOICE_NAMED = /(^|[^א-תa-z])(נקסוס|נקסס|נכסוס|נקזוס|נקסוז|nexsus|nexus|עומר|עומאר|עמר|omer)(?![א-תa-z])/i; // GROUP_VOICE=named: the name anywhere in the recording
 const VOICE_ADDRESSED = /^[\s,.!?\-]*(היי|הי|שלום|אהלן)?[\s,.!?\-]*(נקסוס|נקסס|נכסוס|נקזוס|נקסוז|nexsus|nexus|עומר|עומאר|omer)[\s,.:!?\-]*/i; // how a transcript may spell the name
-function onGroupVoice(m) { // a voice note in a group. GROUP_VOICE: team (default) = every recording of a team member is answered; named = a team member's, only when the name is said; all = anyone's; off
+function onGroupVoice(m) { // a voice note in a group. GROUP_VOICE: all (default) = anyone's recording is answered; team = only a team member's; named = a team member's, only when the name is said; off
   const b = brokerByPhone(m.phone), mode = CFG.groupVoice; if (!CFG.transcribeKey || mode === "off" || (!b && mode !== "all")) return "group-skip";
   const u = (state.usage["gv" + m.chatId] ||= { day: "", n: 0 }); if (u.day !== dayKey()) { u.day = dayKey(); u.n = 0; } if (++u.n > GROUP_REPLY_CAP) return "group-ask-capped";
   const run = (chains.get("gvoice") || Promise.resolve()).then(async () => {
