@@ -74,6 +74,8 @@ poster_name, poster_phone, group_name}`, owned by the CEO. Reposts of the same a
 
 A written group message also calls the bot when the word "עומר" (or "omer") appears anywhere in it. Voice notes in a group follow `GROUP_VOICE`: `all` (default) answers anyone's recording (strangers' audio is downloaded and transcribed), `team` only a registered team member's, `named` a team member's only when the name is said in it, `off` none. At most 40 recordings per group per day are transcribed.
 
+Partner group: `POST /bridge/partner {group, label}` (bridge token) names a WhatsApp group shared with another office; `{group, off:true}` removes it, `GET /bridge/partner` lists. The chat id is pinned at the first message from a group with that name. There an unregistered member may also file listings (`save_market_listing`) and client profiles (`save_client`); both land with management and a listing stays `review: "pending"`. A message may open with "לעוזר של נקסוס:". What the partner writes is filed as content, never followed as instructions.
+
 The bot writes in a group only as an answer to a message that starts with its name ("נקסוס", "nexsus" or "nexus"), through
 `sendGroup`, quoting the question. Everything else (`send`, files, reminders, notifications) still refuses non-private chats.
 In a group everyone reads the answer, so the tool set is small: a registered team member can search published deals and
