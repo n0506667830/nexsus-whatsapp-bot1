@@ -67,6 +67,8 @@ const GROUP_TEAM_TOOLS = ["save_deal", "save_market_listing", "update_pending_it
 const PARTNER_TOOLS = ["search_deals", "save_market_listing", "save_client", "update_pending_item"]; // an outside member of a partner group: may file listings and client profiles, which wait for the office
 const groupTools = (b) => (b.guest ? (b.partner ? PARTNER_TOOLS : GROUP_GUEST_TOOLS) : GROUP_TEAM_TOOLS);
 // A partner group is a WhatsApp group the office shares with another office. It is named through POST /bridge/partner; the chat id is pinned at the first message from a group with that name.
+export const groupList = { list: [], at: 0 };
+export async function refreshGroups() { try { groupList.list = await io.groups(); groupList.at = Date.now(); return true; } catch (e) { note("groups list error", e?.message || e); return false; } }
 export function partnerOf(m) {
   const L = (state.partners ||= []); let e = L.find((x) => x.chatId === m.chatId);
   if (!e && m.groupName) { e = L.find((x) => !x.chatId && x.name === m.groupName); if (e) { e.chatId = m.chatId; save(); } }
@@ -121,6 +123,10 @@ export const io = {
     const r = await fetch(u); if (!r.ok) throw new Error("media " + r.status);
     if (+r.headers.get("content-length") > max) throw new Error("too_big");
     const buf = Buffer.from(await r.arrayBuffer()); if (buf.length > max) throw new Error("too_big"); return buf;
+  },
+  async groups() { // the WhatsApp groups this number is a member of, from the gateway's contact list
+    const r = await fetch(greenPath("getContacts")); if (!r.ok) throw new Error("green getContacts " + r.status);
+    return (await r.json()).filter((x) => String(x.id || "").endsWith("@g.us")).map((x) => ({ chatId: x.id, name: String(x.name || "").slice(0, 100) }));
   },
   async transcribe(buf, mime, name) {
     if (!CFG.transcribeKey) return null;
@@ -183,6 +189,7 @@ export const TOOLS = [
     input_schema: S({ action: { type: "string", enum: ["add", "remove", "list"] }, city: str("City"), street: str("Street name, without a house number"), from_number: num("Lowest house number, if the area is only part of the street"), to_number: num("Highest house number"), number: num("For remove: the area's number in the list") }, ["action"]) },
   { name: "find_matches", description: "Deals that match one of the sender's investors, from the deal room's own matching engine.",
     input_schema: S({ investor: str("Investor alias or part of it") }, ["investor"]) },
+  { name: "list_groups", description: "The WhatsApp groups the bot's number is in, and what it does in each. Management only, private chat only.", input_schema: S({}) },
   { name: "list_my_whatsapp_items", description: "What the sender saved through WhatsApp recently and whether it already entered the deal room.", input_schema: S({}) },
   { name: "set_reminder", description: "Send the sender a WhatsApp reminder at a given local time (Asia/Jerusalem).",
     input_schema: S({ when: str("Local time, format YYYY-MM-DD HH:MM"), text: str("Reminder text in Hebrew") }, ["when", "text"]) },
@@ -357,6 +364,13 @@ function runTool0(b, name, a, ctx) {
     const seen = new Set(visibleDeals(b).map((d) => d.id));
     return { investors: inv.slice(0, 3).map((i) => ({ alias: i.alias, deals: ((snapshot.matches.find((m) => m.investorId === i.id) || {}).dealIds || []).filter((id) => seen.has(id)).slice(0, 5).map((id) => dealLine(snapshot.deals.find((d) => d.id === id))) })) };
   }
+  if (name === "list_groups") {
+    if (b.guest || !MGMT.includes(b.rank)) return { error: "רשימת הקבוצות פתוחה רק להנהלה" };
+    const seen = state.groupsSeen || {}, byId = new Map((groupList.list || []).map((g) => [g.chatId, g.name])); for (const [id, g] of Object.entries(seen)) if (!byId.has(id) || !byId.get(id)) byId.set(id, g.name);
+    const groups = [...byId].map(([id, nm]) => { const pt = (state.partners || []).find((x) => x.chatId === id || (!x.chatId && x.name === nm)), sn = seen[id];
+      return { name: nm || "(ללא שם)", role: pt ? `קבוצת שותפים (${pt.label}): קולט מהם נכסים ופרופילי לקוחות לאישור ההנהלה` : "קורא מודעות, ועונה כשפונים אליו בשם או בהקלטה", last_message: sn ? new Date(sn.last).toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", dateStyle: "short", timeStyle: "short" }) : "לא נראתה הודעה מאז שהמעקב התחיל" }; });
+    return { total: groups.length, groups: groups.slice(0, 80), source: groupList.at ? "רשימת הקבוצות מווטסאפ" : "רק קבוצות שנראתה בהן הודעה (הרשימה המלאה מווטסאפ לא זמינה כרגע)", listening: CFG.groups, answering: CFG.groupChat };
+  }
   if (name === "list_my_whatsapp_items") {
     return { items: state.inbox.filter((x) => x.uid === b.uid).slice(-10).map((x) => ({ id: x.id, type: x.type, title: x.data.address || x.data.name || x.data.dealId || x.data.invId, status: x.status === "new" ? "ממתין להעברה" : x.status === "done" ? "נכנס לאפליקציה" : "נכשל: " + (x.error || "") })) };
   }
@@ -369,6 +383,7 @@ function runTool0(b, name, a, ctx) {
 
 // ---------- Claude ----------
 const SYSTEM = `You are the WhatsApp assistant of NEXSUS CAPITAL's deal room, a real-estate investment office in Israel. Brokers on the team write to you from the field, in Hebrew, by text, voice note (already transcribed for you) or photo/document, and you carry out their request in the deal room through your tools.
+When a manager asks in a private chat which WhatsApp groups you are in, call list_groups and answer with the names and what you do in each.
 HONESTY RULE (above everything else): never say that something was saved, added, updated, sent or scheduled unless you called the tool for it in THIS turn and it returned ok. Earlier assistant turns end with a line in square brackets "[רישום מערכת: …]" written by the system: it is the only truth about what was really done then. If it says no action was done, the item was NOT saved even if the text above it says so: tell the user plainly and do it now. Never write such a bracket line yourself. When the user sends several properties, call the save tool once per property, in the same turn, before answering.
 
 How to work:
@@ -557,7 +572,8 @@ function onGroup(m) {
 export function onIncoming(m) {
   if (state.seen.includes(m.id)) return "dup";
   state.seen.push(m.id); state.seen = state.seen.slice(-500);
-  if (m.group) { const r = CFG.groupChat && ADDRESSED.test(m.text) ? onGroupAsk(m) : CFG.groupChat && m.type === "audioMessage" && m.file ? onGroupVoice(m) : onGroup(m); groupStats[r] = (groupStats[r] || 0) + 1; groupStats.last = new Date().toISOString(); return r; } // a group gets an answer only through onGroupAsk
+  if (m.group) { const gs = ((state.groupsSeen ||= {})[m.chatId] ||= { name: "", last: 0, n: 0 }); gs.name = m.groupName || gs.name; gs.last = Date.now(); gs.n++; if (!groupList.list.some((g) => g.chatId === m.chatId) && Date.now() - groupList.at > 60e3) refreshGroups();
+    const r = CFG.groupChat && ADDRESSED.test(m.text) ? onGroupAsk(m) : CFG.groupChat && m.type === "audioMessage" && m.file ? onGroupVoice(m) : onGroup(m); groupStats[r] = (groupStats[r] || 0) + 1; groupStats.last = new Date().toISOString(); return r; } // a group gets an answer only through onGroupAsk
   const b = brokerByPhone(m.phone) || guestFor(m.phone);
   if (!b) { // unknown number: one short notice a day, no data, no Claude call
     if (state.strangers[m.phone] !== dayKey()) { state.strangers[m.phone] = dayKey(); save(); io.send(m.chatId, "השירות הזה מיועד לצוות NEXSUS בלבד. אם אתה מהצוות, הוסף את מספר הטלפון שלך בפרופיל ב\"האזור שלי\" באפליקציה ונסה שוב בעוד רבע שעה.").catch(() => {}); }
@@ -830,6 +846,7 @@ export function start() {
   if (env.PUBLIC_URL) pointWebhook().catch((e) => console.error("webhook setup failed, set it by hand in Green API:", e.message));
   setInterval(() => tick().catch(() => {}), 30e3); setInterval(cleanup, 6 * 36e5);
   setInterval(() => flush().catch((e) => console.error("flush", e.message)), 20e3); setInterval(() => syncNow().catch(() => {}), 60e3);
+  refreshGroups(); setInterval(refreshGroups, 10 * 60e3);
   http.createServer(handle).listen(CFG.port, () => console.log("nexsus whatsapp bot on :" + CFG.port));
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname)) start();

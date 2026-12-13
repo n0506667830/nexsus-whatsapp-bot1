@@ -267,6 +267,12 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
   assert.equal((await (await post("/bridge/direct", {}, "bridge-secret")).json()).direct, false); assert.equal(await s.flush(0), 0); assert.equal(await s.syncNow(), false);
   globalThis.fetch = realFetch; await post("/bridge/snapshot", snap, "bridge-secret"); sent.length = 0; calls.length = 0; }
 // Claude failure -> broker is told nothing was saved
+// the list of groups: management only
+{ s.io.groups = async () => [{ chatId: "120363000@g.us", name: "מתווכי חיפה" }, { chatId: "120363555@g.us", name: "קבוצה שקטה" }]; assert.equal(await s.refreshGroups(), true);
+  const ceo = s.snapshot.profiles.find((x) => ["מנכ״ל", "סמנכ״ל"].includes(x.rank)), br = s.snapshot.profiles.find((x) => !["מנכ״ל", "סמנכ״ל"].includes(x.rank));
+  assert.ok(ceo); const g = s.runTool(ceo, "list_groups", {}, { chatId: "x" }); assert.equal(g.total >= 2, true); assert.ok(g.groups.some((x) => x.name === "קבוצה שקטה")); assert.ok(g.groups.find((x) => x.name === "מתווכי חיפה").last_message.match(/\d/));
+  if (br) assert.ok(s.runTool(br, "list_groups", {}, { chatId: "x" }).error); assert.ok(s.runTool({ uid: ceo.uid, guest: true, phone: "1" }, "list_groups", {}, { chatId: "x" }).error);
+  s.io.groups = async () => { throw new Error("no"); }; assert.equal(await s.refreshGroups(), false); }
 // the bot never confirms a save that did not happen
 { const B = { uid: "u1", name: "דן", rank: "ברוקר", phone: "972500000001" }, n0 = s.state.inbox.length;
   script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "נשמר הנכס בהדר 3 חיפה." }] }, { stop_reason: "tool_use", content: [{ type: "tool_use", id: "h1", name: "save_deal", input: { address: "הדר 3", city: "חיפה" } }] }, { stop_reason: "end_turn", content: [{ type: "text", text: "נשמר הנכס בהדר 3 חיפה." }] }];
