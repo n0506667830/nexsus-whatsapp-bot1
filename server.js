@@ -364,6 +364,7 @@ function runTool0(b, name, a, ctx) {
 
 // ---------- Claude ----------
 const SYSTEM = `You are the WhatsApp assistant of NEXSUS CAPITAL's deal room, a real-estate investment office in Israel. Brokers on the team write to you from the field, in Hebrew, by text, voice note (already transcribed for you) or photo/document, and you carry out their request in the deal room through your tools.
+HONESTY RULE (above everything else): never say that something was saved, added, updated, sent or scheduled unless you called the tool for it in THIS turn and it returned ok. Earlier assistant turns end with a line in square brackets "[רישום מערכת: …]" written by the system: it is the only truth about what was really done then. If it says no action was done, the item was NOT saved even if the text above it says so: tell the user plainly and do it now. Never write such a bracket line yourself. When the user sends several properties, call the save tool once per property, in the same turn, before answering.
 
 How to work:
 - Reply in Hebrew, short, like a colleague on WhatsApp. Plain text only; *bold* with single asterisks is fine. No tables, no headings.
@@ -413,26 +414,42 @@ async function callClaude(messages, b) {
   return io.claude.messages.create(base);
 }
 
+// The bot may say that something was saved, sent or updated only in a turn where the tool really ran and succeeded.
+const WRITE_TOOLS = ["save_deal", "save_market_listing", "save_client", "update_pending_item", "add_to_deal", "request_deal_change", "update_investor", "send_deal", "send_deal_video", "send_room_link", "set_reminder", "my_areas"];
+const CLAIMS = /(נשמר|שמרתי|נשמרו|נרשם|רשמתי|הוספתי|נוסף|נוספו|עודכן|עדכנתי|נפתח כרטיס|פתחתי|שלחתי|נשלח|העברתי|הועבר|התקבל והועבר|קבעתי|נקבעה תזכורת|הגדרתי)/;
+const NOT_DONE = /(לא נשמר|לא שמרתי|לא נשלח|לא שלחתי|לא עודכן|לא הצלחתי|לא בוצע)/;
+const doneLine = (done) => "✅ אישור מערכת: " + (done.length === 1 ? "הפעולה בוצעה" : `${done.length} פעולות בוצעו`) + (done.some((x) => x.label) ? " (" + done.map((x) => x.label).filter(Boolean).join(" · ").slice(0, 300) + ")" : "") + ".";
 export async function converse(b, chatId, content, raw) {
   const conv = (state.convs[chatId] ||= { turns: [] });
   const messages = [...conv.turns.map((t) => ({ role: t.role, content: t.text })), { role: "user", content }];
-  let reply = "";
+  let reply = "", checked = false, ran = 0; const done = [];
   for (let i = 0; i < 8; i++) {
     const res = await callClaude(messages, b);
     if (res.stop_reason === "refusal") { reply = "לא הצלחתי לטפל בהודעה הזו. נסה לנסח אחרת או לעשות את הפעולה באפליקציה."; break; }
     const text = res.content.filter((x) => x.type === "text").map((x) => x.text).join("\n").trim();
     if (res.stop_reason === "pause_turn") { messages.push({ role: "assistant", content: res.content }); continue; }
     const uses = res.content.filter((x) => x.type === "tool_use");
-    if (!uses.length) { reply = text || (res.stop_reason === "max_tokens" ? "התשובה נקטעה. נסה לשלוח שוב בקצרה." : ""); break; }
-    messages.push({ role: "assistant", content: res.content });
+    if (!uses.length) {
+      reply = text || (res.stop_reason === "max_tokens" ? "התשובה נקטעה. נסה לשלוח שוב בקצרה." : "");
+      if (!done.length && CLAIMS.test(reply) && !NOT_DONE.test(reply)) { // the text claims an action, but no tool ran in this turn
+        if (!checked) { checked = true; note("claim check", "retry"); messages.push({ role: "assistant", content: res.content }, { role: "user", content: "(system check, not from the user) In this turn you have not called any tool, so nothing was saved, sent or updated, yet your text says it was. If the request needs an action, call the tool now with the details from the conversation. If no action is needed or details are missing, answer again without saying anything was done, and ask for what is missing." }); continue; }
+        if (!ran) { note("claim check", "blocked"); reply = "לא הצלחתי לבצע את הפעולה הפעם, ושום דבר לא נשמר. שלח לי שוב את הפרטים בהודעה אחת ואטפל בזה."; } // after a lookup tool the words may describe an existing item, so the text stays
+      }
+      break;
+    }
+    messages.push({ role: "assistant", content: res.content }); ran += uses.length;
     messages.push({ role: "user", content: uses.map((u) => { let out; try { out = runTool(b, u.name, u.input, { chatId, raw }); } catch (e) { out = { error: String(e.message || e) }; }
+      if (!out.error && WRITE_TOOLS.includes(u.name) && !(u.name === "my_areas" && !["add", "remove"].includes(u.input?.action))) done.push({ name: u.name, id: out.id, label: [u.input?.address, u.input?.city].filter(Boolean).join(", ") || u.input?.name || "" });
       return { type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), is_error: !!out.error }; }) });
     reply = text;
   }
   const userText = typeof content === "string" ? content : content.filter((x) => x.type === "text").map((x) => x.text).join("\n");
-  conv.turns.push({ role: "user", text: userText.slice(0, 3000) }, { role: "assistant", text: (reply || "בוצע.").slice(0, 3000) });
+  if (!reply) reply = done.length ? "בוצע." : "לא הבנתי מה לעשות עם ההודעה הזו. אפשר לנסח שוב?";
+  // the stored turn records what really ran, so later turns cannot mistake a sentence for a saved item
+  const record = done.length ? `[רישום מערכת: בתור הזה בוצעו בפועל ${done.map((x) => x.name + (x.id ? " " + x.id : "")).join(", ")}]` : "[רישום מערכת: בתור הזה לא בוצעה שום פעולה במערכת]";
+  conv.turns.push({ role: "user", text: userText.slice(0, 3000) }, { role: "assistant", text: reply.slice(0, 2900) + "\n" + record });
   conv.turns = conv.turns.slice(-16); conv.at = Date.now(); save();
-  return reply || "בוצע.";
+  return done.length ? reply + "\n\n" + doneLine(done) : reply;
 }
 
 // ---------- incoming messages ----------
