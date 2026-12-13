@@ -130,6 +130,18 @@ calls.length = 0; sent.length = 0;
   const ar = s.state.inbox.filter((x) => x.type === "area_deal"); assert.equal(ar.length, 1); assert.equal(ar[0].uid, "u3"); assert.equal(ar[0].data.group_name, "מתווכי חיפה");
   assert.equal(sent.length, s0 + 1); assert.equal(sent.at(-1)[0], "972543334455@c.us"); assert.match(sent.at(-1)[1], /הרצל 5, חיפה/);
   s.state.inbox.splice(s.state.inbox.indexOf(ar[0]), 1); s.state.areas = {};
+  // addressed by name: the bot answers in the group, quoting the question, with the group tool set and the public view of deals
+  const gsent = []; s.io.sendGroup = async (c, m, q) => { gsent.push([c, m, q]); }; const s1 = sent.length;
+  const ask = (txt, id, sender) => { const g = gh(txt, id); if (sender) g.senderData.sender = sender + "@c.us"; return g; };
+  script = [{ stop_reason: "tool_use", content: [{ type: "tool_use", id: "q1", name: "search_deals", input: { city: "חיפה" } }, { type: "tool_use", id: "q2", name: "search_investors", input: {} }] }, { stop_reason: "end_turn", content: [{ type: "text", text: "אין כרגע עסקאות פתוחות בחיפה." }] }];
+  calls.length = 0; assert.equal(await res(ask("נקסוס, מה יש בחיפה?", "g7", "972543334455")), "group-ask"); await wait(120);
+  assert.deepEqual(gsent, [["120363000@g.us", "אין כרגע עסקאות פתוחות בחיפה.", "g7"]]); assert.equal(sent.length, s1);
+  assert.deepEqual(calls[0].tools.map((x) => x.name).sort(), ["save_deal", "save_market_listing", "search_deals", "update_pending_item"]); assert.match(calls[0].system.at(-1).text, /GROUP/);
+  const tr = calls[1].messages.at(-1).content.map((x) => JSON.parse(x.content)); assert.equal(tr[0].total, 0); assert.match(tr[1].error, /פרטי/); // u3's own drafts stay out of a group; other tools are refused
+  script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "שלום" }] }]; calls.length = 0;
+  assert.equal(await res(ask("nexsus מה חדש", "g8")), "group-ask"); await wait(120); assert.deepEqual(calls[0].tools.map((x) => x.name), ["search_deals"]); assert.equal(gsent.length, 2); // an unregistered member: search only
+  assert.equal(await res(ask("נקסוס", "g9")), "group-ask-empty"); assert.equal(await res(ask("הנקסוס הזה מעולה, ברנר 12 חיפה", "g10")), "group-queued") ; script = [{ stop_reason: "end_turn", content: [] }]; await wait(60);
+  assert.equal(gsent.length, 2); assert.equal(sent.length, s1); delete s.io.sendGroup;
   calls.length = 0; sent.length = 0; }
 // wrong instance ignored
 const wi = hook("972501112233", text("x"), "w1"); wi.instanceData.idInstance = 999; assert.equal((await (await post("/webhook", wi, "hook-secret")).json()).ignored, true);
