@@ -237,6 +237,11 @@ function runTool0(b, name, a, ctx) {
   }
   a = a || {};
   if (b.guest && !GUEST_TOOLS.includes(name) && !(b.partner && b.inGroup && PARTNER_TOOLS.includes(name))) return { error: "הפעולה הזו פתוחה רק לצוות הרשום באפליקציה" };
+  if (name === "save_deal" || name === "save_market_listing") { // the same property from the same sender within a day is not saved twice
+    const k = (x) => normTxt([x?.address, x?.city].filter(Boolean).join(" ")), me = b.guest ? b.phone : "";
+    const dup = a.address && state.inbox.find((x) => (x.type === "deal" || x.type === "market_deal") && x.uid === b.uid && (x.guestPhone || "") === me && Date.now() - x.at < 864e5 && k(x.data) === k(a));
+    if (dup) return { ok: true, duplicate: true, id: dup.id, status: "הנכס הזה כבר נשמר קודם ולא נשמר שוב. לתיקון פרטים: update_pending_item אם הוא עדיין ממתין, אחרת באפליקציה." };
+  }
   if (name === "save_deal") {
     if (!a.address && !a.city) return { error: "חסרים כתובת או עיר" };
     const it = { id: newId("wa"), type: "deal", uid: b.uid, chatId: ctx.chatId, status: "new", at: Date.now(), raw: ctx.raw, data: { ...a, media_ids: undefined }, media: ownMedia(b, a.media_ids) };
@@ -439,7 +444,7 @@ export async function converse(b, chatId, content, raw) {
     }
     messages.push({ role: "assistant", content: res.content }); ran += uses.length;
     messages.push({ role: "user", content: uses.map((u) => { let out; try { out = runTool(b, u.name, u.input, { chatId, raw }); } catch (e) { out = { error: String(e.message || e) }; }
-      if (!out.error && WRITE_TOOLS.includes(u.name) && !(u.name === "my_areas" && !["add", "remove"].includes(u.input?.action))) done.push({ name: u.name, id: out.id, label: [u.input?.address, u.input?.city].filter(Boolean).join(", ") || u.input?.name || "" });
+      if (!out.error && !out.duplicate && WRITE_TOOLS.includes(u.name) && !(u.name === "my_areas" && !["add", "remove"].includes(u.input?.action))) done.push({ name: u.name, id: out.id, label: [u.input?.address, u.input?.city].filter(Boolean).join(", ") || u.input?.name || "" });
       return { type: "tool_result", tool_use_id: u.id, content: JSON.stringify(out), is_error: !!out.error }; }) });
     reply = text;
   }

@@ -243,6 +243,7 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
   // a new deal with a photo and a video, then a document on an existing deal
   const b1 = s.brokerByPhone("972501112233"), fsm = await import("node:fs"), pth = await import("node:path");
   for (const [id, mime] of [["m_a1", "image/jpeg"], ["m_a2", "video/mp4"], ["m_a3", "application/pdf"]]) { fsm.writeFileSync(pth.join(process.env.DATA_DIR, "media", id), "x"); s.state.media[id] = { uid: "u1", mime, name: id, size: 1, at: Date.now() }; }
+  for (const x of s.state.inbox) x.at -= 2 * 864e5; // earlier test items are older than the duplicate window
   const r1 = s.runTool(b1, "save_deal", { address: "הגפן 4", city: "נשר", price: 1000000, rooms: 3, sqm: 70, rent: 3000, exit_price: 1200000, contact_name: "יוסי", notes: "משופצת", media_ids: ["m_a1", "m_a2"] }, { chatId: "972501112233@c.us", raw: "דירה בגפן 4" });
   assert.match(r1.status, /תוך כשתי דקות/); assert.equal(await s.flush(60e3), 0); // still inside the correction window
   const r2 = s.runTool(b1, "add_to_deal", { deal_id: "d1", media_ids: ["m_a3"], doc_type: "arnona", stage: "nego" }, { chatId: "972501112233@c.us", raw: "" });
@@ -275,6 +276,7 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
   script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "שמרתי את שניהם." }] }, { stop_reason: "end_turn", content: [{ type: "text", text: "שמרתי את שניהם." }] }];
   r = await s.converse(B, "hc2", "תשמור", "תשמור"); assert.match(r, /שום דבר לא נשמר/); assert.doesNotMatch(r, /אישור מערכת/); assert.equal(s.state.inbox.length, n0 + 1);
   assert.match(s.state.convs.hc2.turns.at(-1).text, /לא בוצעה שום פעולה במערכת/);
+  const d1 = s.runTool(B, "save_deal", { address: "הדר 3", city: "חיפה" }, { chatId: "hc1" }); assert.equal(d1.duplicate, true); assert.equal(s.state.inbox.length, n0 + 1);
   script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "שלום, איך אפשר לעזור?" }] }]; r = await s.converse(B, "hc3", "היי", "היי"); assert.equal(r, "שלום, איך אפשר לעזור?");
   for (const x of s.state.inbox) if (x.status === "new") x.status = "done"; calls.length = 0; sent.length = 0; }
 // partner group: an outside member files listings and client profiles there; they wait for management
