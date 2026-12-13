@@ -141,7 +141,15 @@ calls.length = 0; sent.length = 0;
   script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "שלום" }] }]; calls.length = 0;
   assert.equal(await res(ask("nexsus מה חדש", "g8")), "group-ask"); await wait(120); assert.deepEqual(calls[0].tools.map((x) => x.name), ["search_deals"]); assert.equal(gsent.length, 2); // an unregistered member: search only
   assert.equal(await res(ask("נקסוס", "g9")), "group-ask-empty"); assert.equal(await res(ask("הנקסוס הזה מעולה, ברנר 12 חיפה", "g10")), "group-queued") ; script = [{ stop_reason: "end_turn", content: [] }]; await wait(60);
-  assert.equal(gsent.length, 2); assert.equal(sent.length, s1); delete s.io.sendGroup;
+  assert.equal(gsent.length, 2); assert.equal(sent.length, s1);
+  // voice notes in a group: only a team member's, and only when the recording opens with the bot's name
+  const voice = (id, sender) => { const g = ask("", id, sender); g.messageData = { typeMessage: "audioMessage", fileMessageData: { downloadUrl: "https://x.invalid/a.ogg", mimeType: "audio/ogg" } }; return g; }, tr0 = s.io.transcribe;
+  assert.equal(await res(voice("g11", "972543334455")), "group-skip"); // no transcription key
+  s.CFG.transcribeKey = "k"; s.io.transcribe = async () => "נקסוס, מה יש בחיפה"; script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "אין כרגע." }] }]; calls.length = 0;
+  assert.equal(await res(voice("g12")), "group-skip"); // not a team member: never transcribed
+  assert.equal(await res(voice("g13", "972543334455")), "group-voice"); await wait(150); assert.equal(gsent.length, 3); assert.equal(gsent[2][2], "g13"); assert.match(calls[0].messages.at(-1).content, /מה יש בחיפה/);
+  s.io.transcribe = async () => "דיברתי עם הלקוח על נקסוס"; assert.equal(await res(voice("g14", "972543334455")), "group-voice"); await wait(80); assert.equal(gsent.length, 3);
+  s.io.transcribe = tr0; s.CFG.transcribeKey = ""; delete s.io.sendGroup;
   calls.length = 0; sent.length = 0; }
 // wrong instance ignored
 const wi = hook("972501112233", text("x"), "w1"); wi.instanceData.idInstance = 999; assert.equal((await (await post("/webhook", wi, "hook-secret")).json()).ignored, true);
