@@ -266,6 +266,25 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
   assert.equal((await (await post("/bridge/direct", {}, "bridge-secret")).json()).direct, false); assert.equal(await s.flush(0), 0); assert.equal(await s.syncNow(), false);
   globalThis.fetch = realFetch; await post("/bridge/snapshot", snap, "bridge-secret"); sent.length = 0; calls.length = 0; }
 // Claude failure -> broker is told nothing was saved
+// partner group: an outside member files listings and client profiles there; they wait for management
+{ const gsent = []; s.io.sendGroup = async (c, m, q) => { gsent.push([c, m, q]); };
+  const pg = (txt, id, name = "משרד משותף") => { const g = hook("120363777", text(txt), id); g.senderData = { chatId: "120363777@g.us", chatName: name, sender: "972529998877@c.us", senderName: "דנה" }; return g; };
+  const res = async (g) => (await (await post("/webhook", g, "hook-secret")).json()).result;
+  assert.equal((await post("/bridge/partner", { group: "משרד משותף", label: "יסודות" }, "wrong")).status, 401);
+  assert.equal((await (await post("/bridge/partner", { group: "משרד משותף", label: "יסודות" }, "bridge-secret")).json()).partners.length, 1);
+  const n0 = s.state.inbox.length; calls.length = 0;
+  script = [{ stop_reason: "tool_use", content: [{ type: "tool_use", id: "p1", name: "save_market_listing", input: { address: "הנשיא 5", city: "קריית ים", price: 900000, rooms: 3 } }] }, { stop_reason: "end_turn", content: [{ type: "text", text: "נשמר וממתין לאישור." }] }];
+  assert.equal(await res(pg("לעוזר של נקסוס: קריית ים, הנשיא 5, 3 חדרים, 900,000", "pg1")), "group-ask"); await wait(200);
+  assert.deepEqual(calls[0].tools.map((x) => x.name).sort(), ["save_client", "save_market_listing", "search_deals", "update_pending_item"]); assert.ok(calls[0].system.some((x) => /partner office \("יסודות"\)/.test(x.text)));
+  const it = s.state.inbox.at(-1); assert.equal(s.state.inbox.length, n0 + 1); assert.equal(it.type, "market_deal"); assert.equal(it.guestPhone, "972529998877"); assert.equal(it.data.partner, "יסודות"); assert.equal(it.data.broker_phone, "972529998877"); assert.match(it.data.broker_name, /דנה · יסודות/);
+  assert.equal(gsent.length, 1); assert.equal(s.state.partners[0].chatId, "120363777@g.us");
+  // same name, another chat: not a partner once the chat id is pinned; a tool outside the list is refused
+  const other = pg("לעוזר של נקסוס: מה חדש", "pg2"); other.senderData.chatId = "120363888@g.us"; script = [{ stop_reason: "end_turn", content: [{ type: "text", text: "אין." }] }]; calls.length = 0;
+  assert.equal(await res(other), "group-ask"); await wait(150); assert.deepEqual(calls[0].tools.map((x) => x.name), ["search_deals"]);
+  assert.ok(s.runTool({ uid: "u1", guest: true, phone: "972529998877", partner: "יסודות", inGroup: true }, "search_investors", {}, { chatId: "x" }).error);
+  assert.ok(s.runTool({ uid: "u1", guest: true, phone: "972529998877", inGroup: false }, "save_market_listing", { address: "א 1", city: "חיפה" }, { chatId: "x" }).error);
+  assert.equal((await (await post("/bridge/partner", { group: "משרד משותף", off: true }, "bridge-secret")).json()).partners.length, 0);
+  for (const x of s.state.inbox) if (x.status === "new") x.status = "done"; delete s.io.sendGroup; calls.length = 0; sent.length = 0; }
 s.io.claude.messages.create = async () => { throw new Error("down"); }; sent.length = 0;
 await post("/webhook", hook("972501112233", text("דירה בחיפה"), "f1"), "hook-secret"); await wait(150);
 assert.match(sent[0][1], /תקלה/);
