@@ -21,6 +21,7 @@ export const CFG = {
   openAccess: env.OPEN_ACCESS !== "off", // any phone may submit and see published deals
   groups: env.GROUPS !== "off", // listen silently in WhatsApp groups for listings inside urban-renewal compounds
   groupChat: env.GROUP_CHAT !== "off", // answer in a group, only a message that starts with the bot's name
+  announce: env.ANNOUNCE !== "off", // weekly compound update posted to the Nexus group by the bridge (POST /bridge/announce)
   groupVoice: ["team", "named", "all", "off"].includes(env.GROUP_VOICE) ? env.GROUP_VOICE : "all", // whose group voice notes are answered (all = anyone's, nadav's choice 2026-12-13)
   groupModel: env.GROUP_MODEL || "claude-haiku-5-5",
 
@@ -69,6 +70,11 @@ const groupTools = (b) => (b.guest ? (b.partner ? PARTNER_TOOLS : GROUP_GUEST_TO
 // A partner group is a WhatsApp group the office shares with another office. It is named through POST /bridge/partner; the chat id is pinned at the first message from a group with that name.
 export const groupList = { list: [], at: 0 };
 export async function refreshGroups() { try { groupList.list = await io.groups(); groupList.at = Date.now(); return true; } catch (e) { note("groups list error", e?.message || e); return false; } }
+export function knownGroups() { // groups the bot is in (Green API contacts) plus groups it has heard from
+  const byId = new Map((groupList.list || []).map((g) => [g.chatId, g.name || ""]));
+  for (const [id, g] of Object.entries(state.groupsSeen || {})) if (!byId.get(id)) byId.set(id, g.name || "");
+  return [...byId].map(([chatId, name]) => ({ chatId, name }));
+}
 export function partnerOf(m) {
   const L = (state.partners ||= []); let e = L.find((x) => x.chatId === m.chatId);
   if (!e && m.groupName) { e = L.find((x) => !x.chatId && x.name === m.groupName); if (e) { e.chatId = m.chatId; save(); } }
@@ -94,6 +100,11 @@ export const io = {
   async sendGroup(chatId, message, quotedMessageId) { // the one way to write in a group: a text answer to a message that addressed the bot by name
     if (!CFG.groupChat || !String(chatId).endsWith("@g.us")) throw new Error("refusing to send to this chat");
     const r = await fetch(greenPath("sendMessage"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, message, ...(quotedMessageId ? { quotedMessageId } : {}) }) });
+    if (!r.ok) throw new Error("green send " + r.status);
+  },
+  async announce(chatId, message) { // weekly compound update: a plain message to a group the bridge named (no question to answer)
+    if (!CFG.announce || !String(chatId).endsWith("@g.us")) throw new Error("refusing to send to this chat");
+    const r = await fetch(greenPath("sendMessage"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, message }) });
     if (!r.ok) throw new Error("green send " + r.status);
   },
   async fetchAsset(url) { // a file from the site's storage; the headers come with the snapshot
@@ -777,6 +788,15 @@ export async function handle(req, res) {
     if (p.startsWith("/bridge/")) {
       if (!safeEq(bearer(req), CFG.bridgeToken)) return json(res, 401, { error: "unauthorized" });
       if (p === "/bridge/diag" && req.method === "GET") return json(res, 200, { groups: groupStats, events: diag });
+      if (p === "/bridge/groups" && req.method === "GET") return json(res, 200, { groups: knownGroups() });
+      if (p === "/bridge/announce" && req.method === "POST") { // {group: exact group name, text}: the weekly compound update, max 5 a day
+        const c = await body(req), name = String(c.group || "").trim(), text = String(c.text || "").trim().slice(0, 4000);
+        if (!name || !text) return json(res, 400, { ok: false, error: "group and text are required" });
+        const g = knownGroups().filter((x) => x.name === name); if (g.length !== 1) return json(res, 404, { ok: false, error: g.length ? "more than one group has this name" : "the bot is not in a group with this name" });
+        const today = new Date().toISOString().slice(0, 10), a = (state.announced ||= { day: today, n: 0 }); if (a.day !== today) { a.day = today; a.n = 0; }
+        if (a.n >= 5) return json(res, 429, { ok: false, error: "daily limit" });
+        try { await io.announce(g[0].chatId, text); a.n++; save(); note("announce", name); return json(res, 200, { ok: true }); } catch (e) { note("announce error", e.message); return json(res, 502, { ok: false, error: e.message }); }
+      }
       if (p === "/bridge/partner" && req.method === "GET") return json(res, 200, { partners: state.partners || [] });
       if (p === "/bridge/partner" && req.method === "POST") { // name a partner group {group, label}, or remove it {group, off:true}
         const c = await body(req), name = String(c.group || "").trim().slice(0, 100); if (!name) return json(res, 400, { error: "group name missing" });
