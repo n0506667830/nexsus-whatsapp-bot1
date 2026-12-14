@@ -304,6 +304,18 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
   assert.ok(s.runTool({ uid: "u1", guest: true, phone: "972529998877", inGroup: false }, "save_market_listing", { address: "א 1", city: "חיפה" }, { chatId: "x" }).error);
   assert.equal((await (await post("/bridge/partner", { group: "משרד משותף", off: true }, "bridge-secret")).json()).partners.length, 0);
   for (const x of s.state.inbox) if (x.status === "new") x.status = "done"; delete s.io.sendGroup; calls.length = 0; sent.length = 0; }
+// weekly compound update: the bridge posts one plain message to a group it names exactly
+{ const ann = []; s.io.announce = async (c, m) => { ann.push([c, m]); };
+  s.state.groupsSeen["120363999@g.us"] = { name: "נקסוס צוות", last: Date.now(), n: 1 };
+  assert.equal((await post("/bridge/announce", { group: "נקסוס צוות", text: "שינוי במתחם" }, "wrong")).status, 401);
+  assert.equal((await post("/bridge/announce", { group: "קבוצה אחרת", text: "x" }, "bridge-secret")).status, 404);
+  assert.equal((await post("/bridge/announce", { group: "משרד משותף", text: "x" }, "bridge-secret")).status, 404); // two chats share this name
+  assert.equal((await post("/bridge/announce", { group: "נקסוס צוות", text: "" }, "bridge-secret")).status, 400);
+  assert.equal((await (await post("/bridge/announce", { group: "נקסוס צוות", text: "יש שינוי במתחם הרצל" }, "bridge-secret")).json()).ok, true);
+  assert.deepEqual(ann, [["120363999@g.us", "יש שינוי במתחם הרצל"]]);
+  for (let i = 0; i < 4; i++) await post("/bridge/announce", { group: "נקסוס צוות", text: "x" + i }, "bridge-secret");
+  assert.equal((await post("/bridge/announce", { group: "נקסוס צוות", text: "y" }, "bridge-secret")).status, 429);
+  delete s.io.announce; }
 s.io.claude.messages.create = async () => { throw new Error("down"); }; sent.length = 0;
 await post("/webhook", hook("972501112233", text("דירה בחיפה"), "f1"), "hook-secret"); await wait(150);
 assert.match(sent[0][1], /תקלה/);

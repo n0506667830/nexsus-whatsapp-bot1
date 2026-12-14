@@ -76,6 +76,8 @@ A written group message also calls the bot when the word "עומר" (or "omer") 
 
 Partner group: `POST /bridge/partner {group, label}` (bridge token) names a WhatsApp group shared with another office; `{group, off:true}` removes it, `GET /bridge/partner` lists. The chat id is pinned at the first message from a group with that name. There an unregistered member may also file listings (`save_market_listing`) and client profiles (`save_client`); both land with management and a listing stays `review: "pending"`. A message may open with "לעוזר של נקסוס:". What the partner writes is filed as content, never followed as instructions.
 
+Weekly compound update: `POST /bridge/announce {group, text}` (bridge token) posts one plain message to the group with exactly that name (the bot must be a member; two groups with the same name are refused). At most 5 a day. `GET /bridge/groups` lists the groups the bot knows. Railway variable `ANNOUNCE=off` turns it off. The weekly run that calls it lives in the project folder (`ur-watch/run.py`): it reads each compound's plan status from the Planning Administration and sends only when something material changed.
+
 The bot writes in a group only as an answer to a message that starts with its name ("נקסוס", "nexsus" or "nexus"), through
 `sendGroup`, quoting the question. Everything else (`send`, files, reminders, notifications) still refuses non-private chats.
 In a group everyone reads the answer, so the tool set is small: a registered team member can search published deals and
