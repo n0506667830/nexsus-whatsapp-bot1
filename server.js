@@ -144,7 +144,7 @@ export const io = {
 const S = (props, required = []) => ({ type: "object", properties: props, required, additionalProperties: false });
 const str = (d) => ({ type: "string", description: d }), num = (d) => ({ type: "number", description: d });
 export const TOOLS = [
-  { name: "save_deal", description: "Save a new property deal as a draft ('טיוטה למעקב') owned by the sender. It is not published and waits for the mentor's approval in the app. Needs at least an address or a city. Call once per property.",
+  { name: "save_deal", description: "Save a new property deal for follow-up ('במעקב') owned by the sender. It is active in the app right away and does not wait for approval; its card only shows whether a mentor or someone senior has checked it yet. Needs at least an address or a city. Call once per property.",
     input_schema: S({ address: str("Street and number"), city: str("City"), price: num("Asking price in ILS"), rooms: num("Rooms"), sqm: num("Built area in sqm"), floor: num("Floor"),
       kind: { type: "string", enum: ["yield", "ur", "new"], description: "yield = rental yield, ur = urban renewal, new = new build" },
       condition: { type: "string", enum: ["standard", "renovated", "fix"] }, ownerPhone: str("Seller or source phone"), contact_name: str("Name of the seller, owner or source contact (internal, never shown to clients)"), rent: num("Current or expected monthly rent in ILS"), broker_fee: num("Brokerage fee in ILS, if stated"), exit_price: num("Expected sale price in ILS, if stated"), exit_months: num("Months until that sale"),
@@ -166,7 +166,7 @@ export const TOOLS = [
     input_schema: S({ deal_id: str("Deal id from search_deals"), media_ids: { type: "array", items: { type: "string" } },
       doc_type: { type: "string", enum: ["photo", "video", "tabu", "condo", "lease", "arnona", "permit", "danger", "other"], description: "What the files are" },
       stage: { type: "string", enum: Object.keys(FLOWS), description: "New stage. Contract and sold are only possible in the app." }, note: str("Note for the deal log") }, ["deal_id"]) },
-  { name: "request_deal_change", description: "Ask to change the price or business-plan numbers of an existing deal the sender owns or leads. This creates a change request that waits for the mentor's approval; the approved data stays in use until then.",
+  { name: "request_deal_change", description: "Ask to change the price or business-plan numbers of an existing deal the sender owns or leads. This creates a change request that waits for approval in the app; the current data stays in use until then.",
     input_schema: S({ deal_id: str("Deal id from search_deals"), price: num("New asking price ILS"), rent: num("New monthly rent ILS"), other_fields: { type: "object", description: "Other deal form fields to change, by the app's field key" },
       note: str("Why, in the broker's words, in Hebrew"), media_ids: { type: "array", items: { type: "string" } } }, ["deal_id"]) },
   { name: "search_investors", description: "Find investors the sender owns or leads, by alias. Use before update_investor or find_matches when unsure who is meant.",
@@ -253,7 +253,7 @@ function runTool0(b, name, a, ctx) {
     if (!a.address && !a.city) return { error: "חסרים כתובת או עיר" };
     const it = { id: newId("wa"), type: "deal", uid: b.uid, chatId: ctx.chatId, status: "new", at: Date.now(), raw: ctx.raw, data: { ...a, media_ids: undefined }, media: ownMedia(b, a.media_ids) };
     if (b.guest) { it.guestPhone = b.phone; state.inbox.push(it); return { ok: true, id: it.id, status: "התקבל והועבר לצוות NEXSUS לבדיקה. שום דבר לא מתפרסם לפני אישור." }; }
-    state.inbox.push(it); return { ok: true, id: it.id, status: "נשמר כטיוטה למעקב וממתין לאישור המנטור. שום דבר לא מתפרסם. יופיע באפליקציה תוך עד שעה." };
+    state.inbox.push(it); return { ok: true, id: it.id, status: "נשמר במעקב ופעיל באפליקציה, בלי המתנה לאישור. עדיין לא נבדק על ידי מנטור. יופיע באפליקציה תוך עד שעה." };
   }
   if (name === "save_market_listing") {
     if (!a.address && !a.city) return { error: "חסרים כתובת או עיר. אם נשלח רק קישור, בקש מהשולח להדביק את טקסט המודעה או צילום מסך שלה." };
@@ -292,7 +292,7 @@ function runTool0(b, name, a, ctx) {
     for (const k of ["id", "ownerId", "review", "reviewBy", "approved", "flow", "watch", "incomplete", "src"]) delete fields[k];
     if (!Object.keys(fields).length) return { error: "לא צוין מה לשנות" };
     const it = { id: newId("wa"), type: "deal_change", uid: b.uid, chatId: ctx.chatId, status: "new", at: Date.now(), raw: ctx.raw, data: { dealId: d.id, dealOwner: d.ownerId, byName: b.name, fields, note: a.note || "" }, media: ownMedia(b, a.media_ids) };
-    state.inbox.push(it); return { ok: true, id: it.id, deal: d.address, current: { price: d.price }, requested: fields, status: "בקשת שינוי ממתינה לאישור המנטור. עד האישור הנתונים הקיימים נשארים בתוקף." };
+    state.inbox.push(it); return { ok: true, id: it.id, deal: d.address, current: { price: d.price }, requested: fields, status: "בקשת השינוי ממתינה לאישור באפליקציה. עד האישור הנתונים הקיימים נשארים בתוקף." };
   }
   if (name === "search_investors") {
     const q = (a.text || "").trim(), out = visibleInvestors(b).filter((i) => !q || (i.alias || "").includes(q));
@@ -388,9 +388,9 @@ HONESTY RULE (above everything else): never say that something was saved, added,
 
 How to work:
 - Reply in Hebrew, short, like a colleague on WhatsApp. Plain text only; *bold* with single asterisks is fine. No tables, no headings.
-- When the broker describes a new property, save it with save_deal, then reply with a one-line summary of what you understood and its status. A new deal is always a draft for follow-up ("טיוטה למעקב") that waits for the mentor's approval; nothing is approved automatically and nothing is published. Details like price, rooms, sqm or floor can be added later, so list them as missing instead of holding the save back.
+- When the broker describes a new property, save it with save_deal, then reply with a one-line summary of what you understood and its status. A new deal is saved for follow-up ("במעקב") and is active right away: it does not wait for a mentor's approval. Its only review status is "לא נבדק" until a mentor or someone senior checks it, then "נבדק על ידי מנטור או בכיר ממנו". Never say it is waiting for approval. Details like price, rooms, sqm or floor can be added later, so list them as missing instead of holding the save back.
 - When a missing detail changes the action itself, ask one focused question before saving: for example the house number when the street alone could be several properties, which existing deal is meant, or which investor is meant when the name fits more than one.
-- To change the price or business-plan numbers of an existing deal, find it with search_deals and use request_deal_change. It becomes a request that waits for the mentor; say that the current data stays in effect until it is approved.
+- To change the price or business-plan numbers of an existing deal, find it with search_deals and use request_deal_change. It becomes a request that waits for approval in the app; say that the current data stays in effect until it is approved.
 - A property that is not the sender's own deal (an outside broker's listing, or an ad from Yad2, Madlan or Facebook, sent as text, screenshot or link) goes to save_market_listing, not save_deal. Copy the ad text into ad_text, keep the link, and put the outside broker's name, phone and agreed fee in their fields. You cannot open links: if only a bare link arrives, ask the sender to paste the ad text or send a screenshot of it, then save it together with the link. If it is unclear whether a property is the sender's own deal or a market listing, ask.
 - A new client: save_client. An investor is someone looking to buy; a contact is anyone else to follow up with.
 - An existing investor (deposit paid, mortgage approval in principle, complementary loan approval, equity): find them with search_investors and use update_investor. Mortgage approval and loan approval are separate; update each only if it was stated, and attach each document to the approval it belongs to. Tell the broker the funding status the tool returns.
