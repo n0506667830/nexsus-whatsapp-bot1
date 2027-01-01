@@ -145,15 +145,17 @@ const S = (props, required = []) => ({ type: "object", properties: props, requir
 const str = (d) => ({ type: "string", description: d }), num = (d) => ({ type: "number", description: d });
 export const TOOLS = [
   { name: "save_deal", description: "Save a new property deal for follow-up ('במעקב') owned by the sender. It is active in the app right away and does not wait for approval; its card only shows whether a mentor or someone senior has checked it yet. Needs at least an address or a city. Call once per property.",
-    input_schema: S({ address: str("Street and number"), city: str("City"), price: num("Asking price in ILS"), rooms: num("Rooms"), sqm: num("Built area in sqm"), floor: num("Floor"),
+    input_schema: S({ address: str("Street and house number. When only the street is known, give the street"), city: str("City"), price: num("Asking price in ILS"), rooms: num("Rooms"), sqm: num("Built area in sqm"), floor: num("Floor"),
       kind: { type: "string", enum: ["yield", "ur", "new"], description: "yield = rental yield, ur = urban renewal, new = new build" },
       condition: { type: "string", enum: ["standard", "renovated", "fix"] }, ownerPhone: str("Seller or source phone"), contact_name: str("Name of the seller, owner or source contact (internal, never shown to clients)"), rent: num("Current or expected monthly rent in ILS"), broker_fee: num("Brokerage fee in ILS, if stated"), exit_price: num("Expected sale price in ILS, if stated"), exit_months: num("Months until that sale"),
+      different_unit: { type: "boolean", description: "true only after the sender confirmed this is another apartment at an address that is already in the deal room" }, assign_to: str("Name of the team member who should own the deal, only when the sender asked to put it under someone else. Management, or a mentor for their own team"),
       notes: str("Facts about the property only, in Hebrew. This text is shown to clients in the business plan, so no names, phones, fees or internal remarks here"),
       media_ids: { type: "array", items: { type: "string" }, description: "Ids of photos/videos/documents from this chat that belong to this deal" } }) },
   { name: "save_market_listing", description: "Save a property that is NOT the sender's own deal into the tab 'נכסי מתווכים ושוק חופשי': an outside broker's listing forwarded to the chat, or an ad from Yad2 / Madlan / Facebook (pasted text, screenshot or link). The app builds the business plan, NEXSUS score and target price from it. Needs at least an address or a city. Call once per property.",
-    input_schema: S({ address: str("Street and number"), city: str("City"), price: num("Asking price in ILS"), rooms: num("Rooms"), sqm: num("Built area in sqm"), floor: num("Floor"),
+    input_schema: S({ address: str("Street and house number. When only the street is known, give the street"), city: str("City"), price: num("Asking price in ILS"), rooms: num("Rooms"), sqm: num("Built area in sqm"), floor: num("Floor"),
       source: { type: "string", enum: ["broker", "yad2", "madlan", "facebook", "other"], description: "Where the listing came from" },
       link: str("URL of the ad, exactly as sent, if any"), broker_name: str("Outside broker's name, if it is a broker's listing"), broker_phone: str("Outside broker's or advertiser's phone"),
+      different_unit: { type: "boolean", description: "true only after the sender confirmed this is another apartment at an address that is already in the deal room" },
       broker_fee: str("Commission split or fee agreed with the outside broker, as stated"), ad_text: str("The full ad text as received or as read from the screenshot, in Hebrew"), notes: str("Anything else the sender said"),
       media_ids: { type: "array", items: { type: "string" }, description: "Ids of photos/screenshots/videos from this chat that belong to this listing" } }) },
   { name: "save_client", description: "Open a NEW client card. kind=investor creates an investor card in the guidance process (marked 'בבדיקה' until completed in the app); kind=contact goes to the sender's private contacts for follow-up. Needs a name or alias. For an investor that already exists use update_investor.",
@@ -191,6 +193,8 @@ export const TOOLS = [
     input_schema: S({ investor: str("Investor alias or part of it") }, ["investor"]) },
   { name: "list_groups", description: "The WhatsApp groups the bot's number is in, and what it does in each. Management only, private chat only.", input_schema: S({}) },
   { name: "list_my_whatsapp_items", description: "What the sender saved through WhatsApp recently and whether it already entered the deal room.", input_schema: S({}) },
+  { name: "message_teammate", description: "Send a WhatsApp message or a task to ONE registered team member, by name, in the sender's name: now, or at a given local time. Only for people on the team; for anyone outside use send_deal or send_room_link.",
+    input_schema: S({ to_name: str("Team member's name"), text: str("The message or task in Hebrew, complete enough to act on without this chat"), when: str("Optional local time (Asia/Jerusalem), format YYYY-MM-DD HH:MM. Empty = now") }, ["to_name", "text"]) },
   { name: "set_reminder", description: "Send the sender a WhatsApp reminder at a given local time (Asia/Jerusalem).",
     input_schema: S({ when: str("Local time, format YYYY-MM-DD HH:MM"), text: str("Reminder text in Hebrew") }, ["when", "text"]) },
 ];
@@ -223,6 +227,20 @@ function notifyAreas(hits, d, skipUid) { // one private message per agent; never
   for (const h of hits) { if (h.uid === skipUid) continue; const p = snapshot.profiles.find((x) => x.uid === h.uid), to = p && normPhone(p.phone); if (!to) continue;
     io.send(to + "@c.us", `מודעה חדשה באזור שלך (${areaTxt(h.area)}):\n${[d.address, d.city].filter(Boolean).join(", ")}${d.price ? `\nמחיר: ${Number(d.price).toLocaleString("en-US")} ₪` : ""}${d.rooms ? `\n${d.rooms} חדרים` : ""}${d.sqm ? `, ${d.sqm} מ״ר` : ""}${d.poster ? `\nמפרסם: ${d.poster}` : ""}\nהיא תופיע באפליקציה תוך עד שעה.`).catch((e) => console.error("area notify", e.message)); }
 }
+const fuzzy = (x) => normTxt(String(x || "").replace(/["'״׳`]/g, "")); // one form for every spelling of a place: קרית/קריית, פלמ״ח/פלמח
+const canonCity = (c) => String(c).trim().replace(/\s+/g, " ").replace(/^קרית /, "קריית ");
+const hasWords = (hay, q) => { const h = fuzzy(hay); return fuzzy(q).split(" ").filter(Boolean).every((w) => h.includes(w)); };
+function sameAddress(b, a) { // deals the sender may see at this exact address (street + house number + city)
+  if (!/\d/.test(a.address || "")) return [];
+  const k = (x) => fuzzy(x.address).replace(/^(רחוב|רח|שדרות|שד|דרך|סמטת)\s+/, "") + "|" + fuzzy(x.city);
+  return visibleDeals(b.inGroup ? { ...b, guest: true } : b).filter((d) => d.flow !== "irrelevant" && d.flow !== "sold" && k(d) === k(a));
+}
+function teammate(b, name) { // one registered team member by name; never the sender
+  const q = fuzzy(name); if (!q) return { error: "חסר שם" };
+  const all = snapshot.profiles.filter((p) => p.uid !== b.uid), full = all.filter((p) => fuzzy(p.name) === q), hit = full.length ? full : all.filter((p) => q.split(" ").every((w) => fuzzy(p.name).split(" ").includes(w)));
+  if (hit.length === 1) return { p: hit[0] };
+  return { error: hit.length ? "יש כמה אנשים בשם הזה: " + hit.map((p) => p.name).join(", ") + ". שאל למי הכוונה." : "אין בצוות מי שרשום בשם הזה" };
+}
 export const groupStats = {}; // since the last restart: how many group messages were skipped by the cheap filter, queued for reading, capped
 const diag = []; // last events, readable by the bridge: what was asked and what failed (no message bodies)
 export const note = (what, detail) => { diag.push({ at: new Date().toISOString(), what, detail: String(detail || "").slice(0, 300) }); if (diag.length > 80) diag.shift(); };
@@ -242,23 +260,27 @@ function runTool0(b, name, a, ctx) {
     } else if (a.action === "remove") { if (!(a.number >= 1 && a.number <= list.length)) return { error: "אין אזור עם המספר הזה" }; list.splice(a.number - 1, 1); save(); }
     return { ok: true, areas: list.map((r, i) => `${i + 1}. ${areaTxt(r)}`) };
   }
-  a = a || {};
+  a = a || {}; if (a.city) a = { ...a, city: canonCity(a.city) };
   if (b.guest && !GUEST_TOOLS.includes(name) && !(b.partner && b.inGroup && PARTNER_TOOLS.includes(name))) return { error: "הפעולה הזו פתוחה רק לצוות הרשום באפליקציה" };
   if (name === "save_deal" || name === "save_market_listing") { // the same property from the same sender within a day is not saved twice
     const k = (x) => normTxt([x?.address, x?.city].filter(Boolean).join(" ")), me = b.guest ? b.phone : "";
-    const dup = a.address && state.inbox.find((x) => (x.type === "deal" || x.type === "market_deal") && x.uid === b.uid && (x.guestPhone || "") === me && Date.now() - x.at < 864e5 && k(x.data) === k(a));
+    const dup = a.address && state.inbox.find((x) => (x.type === "deal" || x.type === "market_deal") && (x.by || x.uid) === b.uid && (x.guestPhone || "") === me && Date.now() - x.at < 864e5 && k(x.data) === k(a));
     if (dup) return { ok: true, duplicate: true, id: dup.id, status: "הנכס הזה כבר נשמר קודם ולא נשמר שוב. לתיקון פרטים: update_pending_item אם הוא עדיין ממתין, אחרת באפליקציה." };
+    const there = b.guest || a.different_unit ? [] : sameAddress(b, a);
+    if (there.length) return { error: "כבר יש בחדר העסקאות נכס בכתובת הזו, ולכן לא נשמר שוב. ספר לשולח מה קיים ושאל אם לעדכן את הקיים או שזו דירה אחרת באותו בניין. רק אם אמר שזו דירה אחרת: שמור שוב עם different_unit=true.", existing: there.slice(0, 3).map((d) => ({ id: d.id, address: d.address, city: d.city, price: d.price })) };
   }
   if (name === "save_deal") {
     if (!a.address && !a.city) return { error: "חסרים כתובת או עיר" };
-    const it = { id: newId("wa"), type: "deal", uid: b.uid, chatId: ctx.chatId, status: "new", at: Date.now(), raw: ctx.raw, data: { ...a, media_ids: undefined }, media: ownMedia(b, a.media_ids) };
+    let owner = null;
+    if (a.assign_to && !b.guest) { const t = teammate(b, a.assign_to); if (t.error) return { error: t.error + " הנכס לא נשמר." }; if (!isMgmt(b) && !teamOf(b).has(t.p.uid)) return { error: "רק הנהלה, או מנטור לצוות שלו, יכולים לשמור עסקה על שם אחר. הנכס לא נשמר." }; owner = t.p; }
+    const it = { id: newId("wa"), type: "deal", uid: owner ? owner.uid : b.uid, by: b.uid, chatId: ctx.chatId, status: "new", at: Date.now(), raw: ctx.raw, data: { ...a, media_ids: undefined, assign_to: undefined, different_unit: undefined }, media: ownMedia(b, a.media_ids) };
     if (b.guest) { it.guestPhone = b.phone; state.inbox.push(it); return { ok: true, id: it.id, status: "התקבל והועבר לצוות NEXSUS לבדיקה. שום דבר לא מתפרסם לפני אישור." }; }
-    state.inbox.push(it); return { ok: true, id: it.id, status: "נשמר במעקב ופעיל באפליקציה, בלי המתנה לאישור. עדיין לא נבדק על ידי מנטור. יופיע באפליקציה תוך עד שעה." };
+    state.inbox.push(it); return { ok: true, id: it.id, owner: owner ? owner.name : undefined, status: "נשמר במעקב ופעיל באפליקציה, בלי המתנה לאישור. עדיין לא נבדק על ידי מנטור. יופיע באפליקציה תוך עד שעה." };
   }
   if (name === "save_market_listing") {
     if (!a.address && !a.city) return { error: "חסרים כתובת או עיר. אם נשלח רק קישור, בקש מהשולח להדביק את טקסט המודעה או צילום מסך שלה." };
     const link = /^https?:\/\/\S+$/i.test(a.link || "") ? a.link : undefined;
-    const it = { id: newId("wa"), type: "market_deal", uid: b.uid, chatId: ctx.chatId, status: "new", at: Date.now(), raw: a.ad_text || ctx.raw, data: { ...a, link, media_ids: undefined }, media: ownMedia(b, a.media_ids) };
+    const it = { id: newId("wa"), type: "market_deal", uid: b.uid, chatId: ctx.chatId, status: "new", at: Date.now(), raw: a.ad_text || ctx.raw, data: { ...a, link, media_ids: undefined, different_unit: undefined }, media: ownMedia(b, a.media_ids) };
     if (b.guest) { it.guestPhone = b.phone; Object.assign(it.data, { partner: b.partner, source: "broker", broker_name: a.broker_name || [b.senderName, b.partner].filter(Boolean).join(" · "), broker_phone: a.broker_phone || b.phone }); state.inbox.push(it); return { ok: true, id: it.id, status: "הנכס התקבל וממתין לאישור של הנהלת NEXSUS. הוא לא מופיע לאף אחד לפני האישור." }; }
     const hits = areasFor(a.address, a.city); if (hits.length) { it.data.areaUids = hits.map((h) => h.uid); notifyAreas(hits, { address: a.address, city: a.city, price: a.price, rooms: a.rooms, sqm: a.sqm }, b.uid); }
     state.inbox.push(it); return { ok: true, id: it.id, status: "נשמר לנכסי מתווכים ושוק חופשי. התוכנית העסקית, ציון NEXSUS ומחיר היעד ייבנו באפליקציה תוך עד שעה." };
@@ -270,7 +292,7 @@ function runTool0(b, name, a, ctx) {
     state.inbox.push(it); return { ok: true, id: it.id, status: it.type === "contact" ? "נשמר באנשי הקשר שלך" : "נפתח כרטיס משקיע, מסומן בבדיקה עד להשלמה באפליקציה. יופיע תוך עד שעה." };
   }
   if (name === "update_pending_item") {
-    const it = state.inbox.find((x) => x.id === a.id && x.uid === b.uid && (x.guestPhone || "") === (b.guest ? b.phone : ""));
+    const it = state.inbox.find((x) => x.id === a.id && (x.by || x.uid) === b.uid && (x.guestPhone || "") === (b.guest ? b.phone : ""));
     if (!it) return { error: "לא נמצא פריט כזה שלך" };
     if (it.status !== "new") return { error: "הפריט כבר נכנס לאפליקציה. את התיקון עושים באפליקציה." };
     const f = { ...(a.fields || {}) }; for (const k of ["id", "uid", "ownerId", "status", "media_ids"]) delete f[k];
@@ -295,7 +317,7 @@ function runTool0(b, name, a, ctx) {
     state.inbox.push(it); return { ok: true, id: it.id, deal: d.address, current: { price: d.price }, requested: fields, status: "בקשת השינוי ממתינה לאישור באפליקציה. עד האישור הנתונים הקיימים נשארים בתוקף." };
   }
   if (name === "search_investors") {
-    const q = (a.text || "").trim(), out = visibleInvestors(b).filter((i) => !q || (i.alias || "").includes(q));
+    const q = (a.text || "").trim(), out = visibleInvestors(b).filter((i) => !q || hasWords(i.alias, q));
     return { total: out.length, investors: out.slice(0, 10).map((i) => ({ id: i.id, alias: i.alias, mine: i.ownerId === b.uid, deposit: i.deposit, approval: i.approval, needLoan: i.needLoan, loanOk: i.loanOk, cash: i.cash })) };
   }
   if (name === "update_investor") {
@@ -318,7 +340,7 @@ function runTool0(b, name, a, ctx) {
   }
   if (name === "search_deals") {
     const t = (a.text || "").trim(), c = (a.city || "").trim(), since = a.since_days ? Date.now() - a.since_days * 864e5 : 0;
-    const out = visibleDeals(b).filter((d) => (!a.mine || (!b.guest && d.ownerId === b.uid)) && (!c || (d.city || "").includes(c)) && (!t || ((d.address || "") + " " + (d.summary || "") + " " + (d.city || "")).includes(t))
+    const out = visibleDeals(b).filter((d) => (!a.mine || (!b.guest && d.ownerId === b.uid)) && (!c || fuzzy(d.city).includes(fuzzy(c))) && (!t || hasWords([d.address, d.summary, d.city].filter(Boolean).join(" "), t))
       && (!a.max_price || (d.price && d.price <= a.max_price)) && (!since || (d.createdAt || 0) >= since)).sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
     return { total: out.length, snapshot_age_minutes: snapshot.at ? Math.round((Date.now() - snapshot.at) / 6e4) : null, deals: out.slice(0, 8).map((d) => (b.guest ? { ...dealLine(d), ownerId: undefined, owner: undefined } : { ...dealLine(d), mine: d.ownerId === b.uid })) };
   }
@@ -359,7 +381,7 @@ function runTool0(b, name, a, ctx) {
     return { ok: true, sent_to: to, deal: title, sent: [...(d.clientLink ? ["קישור לדף העסקה"] : []), "תוכנית עסקית ואנליזה (PDF)", ...(vids.length ? [`${vids.length} סרטונים`] : []), ...(docs.length ? [`${docs.length} מסמכים`] : [])], note: (d.incomplete || (d.review || "ok") !== "ok") ? "שים לב: העסקה עדיין טיוטה שלא אושרה." : undefined };
   }
   if (name === "find_matches") {
-    const q = (a.investor || "").trim(), inv = visibleInvestors(b).filter((i) => (i.alias || "").includes(q));
+    const q = (a.investor || "").trim(), inv = visibleInvestors(b).filter((i) => q && hasWords(i.alias, q));
     if (!inv.length) return { error: "לא נמצא משקיע כזה ברשימה שלך" };
     const seen = new Set(visibleDeals(b).map((d) => d.id));
     return { investors: inv.slice(0, 3).map((i) => ({ alias: i.alias, deals: ((snapshot.matches.find((m) => m.investorId === i.id) || {}).dealIds || []).filter((id) => seen.has(id)).slice(0, 5).map((id) => dealLine(snapshot.deals.find((d) => d.id === id))) })) };
@@ -372,7 +394,18 @@ function runTool0(b, name, a, ctx) {
     return { total: groups.length, groups: groups.slice(0, 80), source: groupList.at ? "רשימת הקבוצות מווטסאפ" : "רק קבוצות שנראתה בהן הודעה (הרשימה המלאה מווטסאפ לא זמינה כרגע)", listening: CFG.groups, answering: CFG.groupChat };
   }
   if (name === "list_my_whatsapp_items") {
-    return { items: state.inbox.filter((x) => x.uid === b.uid).slice(-10).map((x) => ({ id: x.id, type: x.type, title: x.data.address || x.data.name || x.data.dealId || x.data.invId, status: x.status === "new" ? "ממתין להעברה" : x.status === "done" ? "נכנס לאפליקציה" : "נכשל: " + (x.error || "") })) };
+    return { items: state.inbox.filter((x) => (x.by || x.uid) === b.uid).slice(-10).map((x) => ({ id: x.id, type: x.type, title: x.data.address || x.data.name || x.data.dealId || x.data.invId, status: x.status === "new" ? "ממתין להעברה" : x.status === "done" ? "נכנס לאפליקציה" : "נכשל: " + (x.error || "") })) };
+  }
+  if (name === "message_teammate") {
+    const t = teammate(b, a.to_name); if (t.error) return { error: t.error };
+    const to = normPhone(t.p.phone); if (!to) return { error: `ל${t.p.name} אין מספר טלפון בפרופיל באפליקציה` };
+    const body = String(a.text || "").trim().slice(0, 1000); if (!body) return { error: "חסר תוכן ההודעה" };
+    const at = a.when ? localToUtc(a.when) : 0; if (a.when && (!at || at < Date.now() - 6e4)) return { error: "זמן לא תקין או שעבר" };
+    const u = (state.usage["mate" + b.uid] ||= { day: "", n: 0 }); if (u.day !== dayKey()) { u.day = dayKey(); u.n = 0; } if (u.n >= SEND_CAP) return { error: `הגעת למכסה של ${SEND_CAP} הודעות לצוות ביום.` }; u.n++;
+    const text = `הודעה מ${b.name}:\n${body}`;
+    if (at) { state.reminders.push({ id: newId("r"), chatId: to + "@c.us", at, text, plain: true, from: ctx.chatId, toName: t.p.name }); save(); return { ok: true, to: t.p.name, when: a.when, status: "ההודעה תישלח בזמן הזה" }; }
+    save(); io.send(to + "@c.us", text).catch((e) => { note("teammate send failed", e.message); io.send(ctx.chatId, `ההודעה ל${t.p.name} לא נשלחה. אפשר לנסות שוב בעוד כמה דקות.`).catch(() => {}); });
+    return { ok: true, to: t.p.name, status: "נשלח" };
   }
   if (name === "set_reminder") {
     const at = localToUtc(a.when); if (!at || at < Date.now() - 6e4) return { error: "זמן לא תקין או שעבר" };
@@ -389,6 +422,10 @@ HONESTY RULE (above everything else): never say that something was saved, added,
 How to work:
 - Reply in Hebrew, short, like a colleague on WhatsApp. Plain text only; *bold* with single asterisks is fine. No tables, no headings.
 - When the broker describes a new property, save it with save_deal, then reply with a one-line summary of what you understood and its status. A new deal is saved for follow-up ("במעקב") and is active right away: it does not wait for a mentor's approval. Its only review status is "לא נבדק" until a mentor or someone senior checks it, then "נבדק על ידי מנטור או בכיר ממנו". Never say it is waiting for approval. Details like price, rooms, sqm or floor can be added later, so list them as missing instead of holding the save back.
+- Repeat back the exact address you saved (street, house number, city), because voice notes often distort street names. If the street name you heard does not look like a real street, or a deal arrives with a number that fits no street, ask before saving.
+- If a save tool answers that the address already exists, nothing was saved: tell the sender which deal is there and ask whether to update it or it is another apartment in the building.
+- "Put it under X" / "on X's name": save_deal with assign_to. "Send X a task / tell X": message_teammate, now or at the time given. Do every part of the request, and say plainly which part you could not do.
+- When you save a deal without a price, say that the price is missing and ask for it in the same reply: without it there is no business plan or score.
 - When a missing detail changes the action itself, ask one focused question before saving: for example the house number when the street alone could be several properties, which existing deal is meant, or which investor is meant when the name fits more than one.
 - To change the price or business-plan numbers of an existing deal, find it with search_deals and use request_deal_change. It becomes a request that waits for approval in the app; say that the current data stays in effect until it is approved.
 - A property that is not the sender's own deal (an outside broker's listing, or an ad from Yad2, Madlan or Facebook, sent as text, screenshot or link) goes to save_market_listing, not save_deal. Copy the ad text into ad_text, keep the link, and put the outside broker's name, phone and agreed fee in their fields. You cannot open links: if only a bare link arrives, ask the sender to paste the ad text or send a screenshot of it, then save it together with the link. If it is unclear whether a property is the sender's own deal or a market listing, ask.
@@ -409,7 +446,8 @@ How to work:
 const GUEST_SYSTEM = `The sender of this conversation is NOT a registered team member; their number is not in the app. Treat them as an outside contact (a property owner, an agent, a potential client or a new team member who has not registered yet).
 - They may send a property (save_deal) or their own or a client's details (save_client); it goes to the NEXSUS office for review. Tell them the office received it, using the status the tool returned.
 - They may ask about available deals: use search_deals and share only what it returns (address, city, price, type, short summary and the three NEXSUS scores), and send the video of such a deal with send_deal_video when asked. Never mention owners, brokers' names or phones, investors, clients, matches or anything about the office's money.
-- Anything else (updating existing deals or clients, matches, reminders, their items list) is for registered team members: say that team members get full access by adding their phone number to their profile in the app.`;
+- Anything else (updating existing deals or clients, matches, reminders, their items list) is for registered team members: say that team members get full access by adding their phone number to their profile in the app.${env.SISTER_LINES ? `
+- NEXSUS has other departments with their own WhatsApp numbers. When the person needs one of them, give its number and stop: ${env.SISTER_LINES}` : ""}`;
 const GROUP_CHAT_SYSTEM = `This message was written in a WhatsApp GROUP and addressed to you by name (the group calls you "עומר" or "נקסוס"; the name may appear anywhere in the message, or the message may be a transcribed voice note with no name at all). If the message is plainly not a question or request for you (people talking to each other), answer in one short friendly line or ask what they need. Every member of the group reads your answer, including people outside the office.
 - Answer in one short message, in Hebrew, only what was asked.
 - You may search available deals (search_deals) and share address, city, price, type, a short summary and the three NEXSUS scores. A registered team member may also save a property they describe (save_deal, save_market_listing).
@@ -435,7 +473,7 @@ async function callClaude(messages, b) {
 }
 
 // The bot may say that something was saved, sent or updated only in a turn where the tool really ran and succeeded.
-const WRITE_TOOLS = ["save_deal", "save_market_listing", "save_client", "update_pending_item", "add_to_deal", "request_deal_change", "update_investor", "send_deal", "send_deal_video", "send_room_link", "set_reminder", "my_areas"];
+const WRITE_TOOLS = ["save_deal", "save_market_listing", "save_client", "update_pending_item", "add_to_deal", "request_deal_change", "update_investor", "send_deal", "send_deal_video", "send_room_link", "set_reminder", "message_teammate", "my_areas"];
 const CLAIMS = /(נשמר|שמרתי|נשמרו|נרשם|רשמתי|הוספתי|נוסף|נוספו|עודכן|עדכנתי|נפתח כרטיס|פתחתי|שלחתי|נשלח|העברתי|הועבר|התקבל והועבר|קבעתי|נקבעה תזכורת|הגדרתי)/;
 const NOT_DONE = /(לא נשמר|לא שמרתי|לא נשלח|לא שלחתי|לא עודכן|לא הצלחתי|לא בוצע)/;
 const doneLine = (done) => "✅ אישור מערכת: " + (done.length === 1 ? "הפעולה בוצעה" : `${done.length} פעולות בוצעו`) + (done.some((x) => x.label) ? " (" + done.map((x) => x.label).filter(Boolean).join(" · ").slice(0, 300) + ")" : "") + ".";
@@ -747,7 +785,7 @@ async function sendMatchNotes(list) { // a match message goes out once per side,
 export async function tick() {
   const due = state.reminders.filter((r) => r.at <= Date.now()); if (!due.length) return;
   state.reminders = state.reminders.filter((r) => r.at > Date.now()); save();
-  for (const r of due) await io.send(r.chatId, "⏰ תזכורת: " + r.text).catch((e) => console.error(e.message));
+  for (const r of due) await io.send(r.chatId, r.plain ? r.text : "⏰ תזכורת: " + r.text).catch((e) => { console.error(e.message); if (r.from) io.send(r.from, `ההודעה המתוזמנת ל${r.toName} לא נשלחה.`).catch(() => {}); });
 }
 function cleanup() {
   const old = Date.now() - 7 * 864e5, keep = new Set(state.inbox.filter((x) => x.status === "new").flatMap((x) => x.media));
