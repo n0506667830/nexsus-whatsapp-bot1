@@ -53,6 +53,14 @@ With `OPEN_ACCESS` unset (default on), a number that matches no profile is a gue
 NEXSUS scores, without owners). Everything else stays with registered team members. Guests are capped at 30 messages a day each
 and 300 a day in total. Set `OPEN_ACCESS=off` to answer registered numbers only.
 
+## Same address, owner and teammates
+
+- Place names are compared in one spelling (קרית/קריית, פלמ״ח/פלמח), and a saved city starting with "קרית" is stored as "קריית".
+- A registered sender who saves a property at a street and house number that already has an open deal they may see is told about it, and nothing is saved until they confirm it is another apartment (`different_unit`).
+- `save_deal` takes `assign_to`: management, or a mentor for their own team, saves a deal under someone else's name.
+- `message_teammate` sends one registered team member a message or task by name, now or at a given time (20 a day per sender).
+- `SISTER_LINES` (optional text, e.g. "שיפוצים 05x, וילה 05x"): numbers of the other departments, offered to guests who need them.
+
 ## Market listings
 
 `save_market_listing` puts an outside broker's listing or a Yad2 / Madlan / Facebook ad into the inbox as type

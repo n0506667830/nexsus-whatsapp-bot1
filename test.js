@@ -307,4 +307,28 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
 s.io.claude.messages.create = async () => { throw new Error("down"); }; sent.length = 0;
 await post("/webhook", hook("972501112233", text("דירה בחיפה"), "f1"), "hook-secret"); await wait(150);
 assert.match(sent[0][1], /תקלה/);
+// accuracy: one spelling for places, no second copy of a deal that is already in the room, owner and message for a teammate
+{
+  const keep = JSON.parse(JSON.stringify(s.snapshot)), ctx = { chatId: "972509998877@c.us", raw: "x" };
+  assert.equal((await post("/bridge/direct", {}, "bridge-secret")).status, 200);
+  const sn = { profiles: [{ uid: "a1", name: "נדב טהור", rank: "מנכ״ל", phone: "0509998877" }, { uid: "a2", name: "אוהד אילני", rank: "סמנכ״ל", phone: "0522223344" }, { uid: "a3", name: "דני כהן", rank: "ברוקר", phone: "0501112233" }, { uid: "a4", name: "דני לוי", rank: "ברוקר", phone: "0501112234" }],
+    deals: [{ id: "z1", ownerId: "a1", address: "שפרינצק 3", city: "קריית ים", price: 1349000, flow: "first" }, { id: "z2", ownerId: "a1", address: "פלמ״ח 16", city: "קרית אתא", price: 750000, flow: "first" }, { id: "z3", ownerId: "a2", address: "הרצל 5", city: "חיפה", watch: true, flow: "first" }], investors: [] };
+  assert.equal((await post("/bridge/snapshot", sn, "bridge-secret")).status, 200);
+  const boss = s.brokerByPhone("0509998877"), dani = s.brokerByPhone("0501112233"), n0 = s.state.inbox.length;
+  assert.equal(s.runTool(boss, "search_deals", { city: "קרית ים" }, ctx).total, 1);
+  assert.equal(s.runTool(boss, "search_deals", { city: "קריית אתא", text: "פלמח" }, ctx).total, 1);
+  let o = s.runTool(boss, "save_market_listing", { address: "רחוב שפרינצק 3", city: "קרית ים", price: 1 }, ctx);
+  assert.ok(o.error); assert.equal(o.existing[0].id, "z1"); assert.equal(s.state.inbox.length, n0);
+  assert.equal(s.runTool(dani, "save_deal", { address: "הרצל 5", city: "חיפה" }, ctx).ok, true); // a deal the sender may not see is not revealed
+  o = s.runTool(boss, "save_deal", { address: "שפרינצק 3", city: "קרית ים", different_unit: true, assign_to: "אוהד" }, ctx);
+  assert.equal(o.owner, "אוהד אילני"); let it = s.state.inbox.at(-1); assert.equal(it.uid, "a2"); assert.equal(it.data.city, "קריית ים"); assert.equal(it.data.assign_to, undefined);
+  assert.equal(s.runTool(boss, "update_pending_item", { id: it.id, fields: { price: 5 } }, ctx).ok, true); // the one who saved it may still correct it
+  assert.ok(s.runTool(dani, "save_deal", { address: "גפן 9", city: "נשר", assign_to: "אוהד" }, ctx).error);
+  assert.match(s.runTool(boss, "message_teammate", { to_name: "דני", text: "x" }, ctx).error, /כמה/);
+  sent.length = 0; assert.equal(s.runTool(boss, "message_teammate", { to_name: "אוהד", text: "לבדוק את התוכניות" }, ctx).ok, true); await wait(10);
+  assert.equal(sent[0][0], "972522223344@c.us"); assert.match(sent[0][1], /נדב טהור/);
+  assert.ok(s.runTool(s.guestFor("0533333333"), "message_teammate", { to_name: "אוהד", text: "x" }, ctx).error);
+  assert.equal((await post("/bridge/snapshot", keep, "bridge-secret")).status, 200);
+}
+
 console.log("all checks passed"); srv.close(); process.exit(0);
