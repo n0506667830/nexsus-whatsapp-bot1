@@ -48,7 +48,7 @@ assert.ok(s.runTool(gst, "search_investors", { text: "משה" }, {}).error); ass
 // agents' areas: defined in chat, matched in code on street + number range + city, notified privately
 { const u3 = s.brokerByPhone("0543334455"), n0 = sent.length;
   assert.ok(s.runTool(gst, "my_areas", { action: "list" }, {}).error);
-  assert.ok(s.runTool(u3, "my_areas", { action: "add", city: "חיפה" }, {}).error);
+  assert.ok(s.runTool(u3, "my_areas", { action: "add", street: "הרצל" }, {}).error);
   assert.deepEqual(s.runTool(u3, "my_areas", { action: "add", city: "חיפה", street: "רחוב הרצל", from_number: 1, to_number: 20 }, {}).areas, ["1. רחוב הרצל 1-20, חיפה"]);
   s.runTool(u3, "my_areas", { action: "add", city: "נשר", street: "הגפן" }, {});
   assert.equal(s.areasFor("הרצל 10", "חיפה").length, 1); assert.equal(s.areasFor("רח' הרצל 10", "חיפה")[0].uid, "u3"); assert.equal(s.areasFor("הרצל 30", "חיפה").length, 0);
@@ -138,7 +138,14 @@ calls.length = 0; sent.length = 0;
     script = [rep("w1", 900000), rep("w2", 1300000)];
     assert.equal(await res(gh("למכירה בקרית אתא סוקולוב 9 דירת 3 חדרים 900,000 ₪", "w1")), "group-queued"); assert.equal(await res(gh("למכירה בקרית אתא סוקולוב 9 דירת 3 חדרים 1,300,000 ₪", "w2")), "group-queued"); await wait(120);
     const w = s.state.inbox.filter((x) => x.type === "area_deal"); assert.equal(w.length, 1); assert.equal(w[0].data.price, 900000); assert.equal(sent.length, c0 + 1); assert.match(sent.at(-1)[1], /כל קרית אתא/);
-    s.state.inbox.splice(s.state.inbox.indexOf(w[0]), 1); sent.length = c0; s.state.areas = {}; }
+    s.state.inbox.splice(s.state.inbox.indexOf(w[0]), 1); sent.length = c0; s.state.areas = {};
+    // each person gets only their own places: a neighbourhood for one, another neighbourhood for the other
+    const u1b = s.brokerByPhone("050-1112233"); assert.deepEqual(s.runTool(u1b, "my_areas", { action: "add", city: "חיפה", neighbourhood: "שכונת נווה שאנן" }, {}).areas, ["1. שכונת נווה שאנן, חיפה"]);
+    s.runTool(u3b, "my_areas", { action: "add", city: "חיפה", neighbourhood: "הדר" }, {}); assert.ok(s.groupWorthReading("למכירה בנווה שאנן דירת 3 חדרים 900,000"));
+    const who = (d, c = "חיפה") => s.areasFor("", c, d).map((h) => h.uid); assert.deepEqual(who({ neighbourhood: "נווה שאנן" }), ["u1"]); assert.deepEqual(who({ neighbourhood: "הדר הכרמל" }), ["u3"]); assert.deepEqual(who({}), []); assert.deepEqual(who({ neighbourhood: "הדר" }, "נשר"), []);
+    script = [{ stop_reason: "tool_use", content: [{ type: "tool_use", id: "h1", name: "report_listing", input: { is_sale_listing: true, compound_id: "", city: "חיפה", neighbourhood: "נווה שאנן", price: 1000000, rooms: 3 } }] }];
+    assert.equal(await res(gh("למכירה בנווה שאנן חיפה דירת 3 חדרים 1,000,000 ₪", "h1")), "group-queued"); await wait(120);
+    assert.equal(sent.length, c0 + 1); assert.equal(sent.at(-1)[0], "972501112233@c.us"); s.state.inbox.pop(); sent.length = c0; s.state.areas = {}; }
   // addressed by name: the bot answers in the group, quoting the question, with the group tool set and the public view of deals
   const gsent = []; s.io.sendGroup = async (c, m, q) => { gsent.push([c, m, q]); }; const s1 = sent.length;
   const ask = (txt, id, sender) => { const g = gh(txt, id); if (sender) g.senderData.sender = sender + "@c.us"; return g; };

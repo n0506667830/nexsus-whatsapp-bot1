@@ -93,8 +93,8 @@ save a property; an unregistered member can only search published deals. Search 
 ## Agents' areas
 
 A registered team member tells the bot their areas of specialisation (city, street, optional house-number range; tool `my_areas`).
-An area can also be a whole city with a highest price, and any area can be limited by price and rooms ("every apartment in Kiryat Yam up to 950,000, from 3 rooms").
-A price or room count missing from the ad never drops it. An agent gets at most 40 such messages a day; listings above that are still saved.
+An area can also be a neighbourhood (matched only when the ad or its compound names it) or a whole city, and any area can be limited by price and rooms ("every apartment in Kiryat Yam up to 950,000, from 3 rooms").
+A price or room count missing from the ad never drops it. Each agent is sent only what fits their own list. An agent gets at most 40 such messages a day; listings above that are still saved.
 The areas are kept in the server state. A listing read in a brokers' group or forwarded as an ad that falls inside an area is
 sent to that agent in a private WhatsApp message. Outside every compound it reaches the inbox as type `area_deal`
 (`uid` = the first matching agent, `data.areaUids` = all of them; same fields as `hot_deal` without the compound); inside a
