@@ -130,6 +130,15 @@ calls.length = 0; sent.length = 0;
   const ar = s.state.inbox.filter((x) => x.type === "area_deal"); assert.equal(ar.length, 1); assert.equal(ar[0].uid, "u3"); assert.equal(ar[0].data.group_name, "מתווכי חיפה");
   assert.equal(sent.length, s0 + 1); assert.equal(sent.at(-1)[0], "972543334455@c.us"); assert.match(sent.at(-1)[1], /הרצל 5, חיפה/);
   s.state.inbox.splice(s.state.inbox.indexOf(ar[0]), 1); s.state.areas = {};
+  // a whole city up to a price: read even with no compound there, saved and sent only when it fits
+  { const u3b = s.brokerByPhone("054-3334455"), r = s.runTool(u3b, "my_areas", { action: "add", city: "קרית אתא", max_price: 950000, min_rooms: 3 }, {}); assert.deepEqual(r.areas, ["1. כל קרית אתא, עד 950,000 ₪, מ-3 חדרים"]);
+    const f = (d, c = "קריית אתא") => s.areasFor("", c, d).length;
+    assert.equal(f({ price: 900000, rooms: 3 }), 1); assert.equal(f({ price: 950001, rooms: 3 }), 0); assert.equal(f({ price: 900000, rooms: 2 }), 0); assert.equal(f({}), 1); assert.equal(f({ price: 900000, rooms: 3 }, "חיפה"), 0);
+    const c0 = sent.length, rep = (id, price) => ({ stop_reason: "tool_use", content: [{ type: "tool_use", id, name: "report_listing", input: { is_sale_listing: true, compound_id: "", address: "סוקולוב 9", city: "קריית אתא", price, rooms: 3 } }] });
+    script = [rep("w1", 900000), rep("w2", 1300000)];
+    assert.equal(await res(gh("למכירה בקרית אתא סוקולוב 9 דירת 3 חדרים 900,000 ₪", "w1")), "group-queued"); assert.equal(await res(gh("למכירה בקרית אתא סוקולוב 9 דירת 3 חדרים 1,300,000 ₪", "w2")), "group-queued"); await wait(120);
+    const w = s.state.inbox.filter((x) => x.type === "area_deal"); assert.equal(w.length, 1); assert.equal(w[0].data.price, 900000); assert.equal(sent.length, c0 + 1); assert.match(sent.at(-1)[1], /כל קרית אתא/);
+    s.state.inbox.splice(s.state.inbox.indexOf(w[0]), 1); sent.length = c0; s.state.areas = {}; }
   // addressed by name: the bot answers in the group, quoting the question, with the group tool set and the public view of deals
   const gsent = []; s.io.sendGroup = async (c, m, q) => { gsent.push([c, m, q]); }; const s1 = sent.length;
   const ask = (txt, id, sender) => { const g = gh(txt, id); if (sender) g.senderData.sender = sender + "@c.us"; return g; };
