@@ -320,6 +320,23 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
   assert.ok(s.runTool({ uid: "u1", guest: true, phone: "972529998877", inGroup: false }, "save_market_listing", { address: "א 1", city: "חיפה" }, { chatId: "x" }).error);
   assert.equal((await (await post("/bridge/partner", { group: "משרד משותף", off: true }, "bridge-secret")).json()).partners.length, 0);
   for (const x of s.state.inbox) if (x.status === "new") x.status = "done"; delete s.io.sendGroup; calls.length = 0; sent.length = 0; }
+// real-estate news: only groups a manager chose, only new articles, one digest a day, daytime only
+{ const b = { uid: "u9", rank: "מנכ״ל", guest: false }, run = (a) => s.runTool(b, "news_groups", a, { chatId: "x" });
+  s.state.groupsSeen["120363777@g.us"] = { name: "Nexsus צוות", last: Date.now(), n: 1 };
+  assert.ok(s.runTool({ uid: "u1", guest: true, phone: "1" }, "news_groups", { action: "add", group: "Nexsus צוות" }, { chatId: "x" }).error);
+  assert.ok(run({ action: "add", group: "קבוצה שלא קיימת" }).error); assert.equal(run({ action: "add", group: "Nexsus צוות" }).ok, true);
+  const noon = Date.parse("2027-01-04T10:00:00Z"), g = s.state.newsGroups[0]; g.since = noon - 36e5;
+  const item = (id, added, date = "2027-01-03") => ({ id, title: "כותרת " + id, summary: "תקציר", url: "https://example.com/" + id, date, added });
+  let list = [item("old", noon - 864e5), item("a", noon), item("stale", noon, "2026-01-01")]; const out = [], realSend = s.io.sendNews, rf = globalThis.fetch;
+  s.io.sendNews = async (c, m) => { out.push([c, m]); };
+  globalThis.fetch = async (u, o) => (String(u).includes("/rpc/news_list") ? new Response(JSON.stringify(list)) : String(u).includes(".supabase.co") ? new Response("{}", { status: 400 }) : rf(u, o));
+  await post("/bridge/direct", { url: "https://proj.supabase.co", apikey: "pk", tok: "bot-secret" }, "bridge-secret"); assert.ok(s.directOn());
+  await s.newsTick(Date.parse("2027-01-02T10:00:00Z")); await s.newsTick(Date.parse("2027-01-04T22:00:00Z")); await s.newsTick(noon); assert.equal(out.length, 0); // Saturday, night, first sight
+  await s.newsTick(noon + 6e5); assert.equal(out.length, 1); assert.equal(out[0][0], "120363777@g.us"); assert.match(out[0][1], /כותרת a/); assert.doesNotMatch(out[0][1], /old|stale/);
+  list.push(item("b", noon + 1)); await s.newsTick(noon + 12e5); await s.newsTick(noon + 18e5); assert.equal(out.length, 1); // one a day
+  await s.newsTick(noon + 864e5); await s.newsTick(noon + 864e5 + 6e5); assert.equal(out.length, 2); assert.doesNotMatch(out[1][1], /כותרת a/);
+  await assert.rejects(realSend("999@g.us", "x")); assert.equal(run({ action: "remove", group: "Nexsus צוות" }).ok, true); await assert.rejects(realSend("120363777@g.us", "x"));
+  await post("/bridge/direct", {}, "bridge-secret"); globalThis.fetch = rf; s.io.sendNews = realSend; delete s.state.groupsSeen["120363777@g.us"]; }
 s.io.claude.messages.create = async () => { throw new Error("down"); }; sent.length = 0;
 await post("/webhook", hook("972501112233", text("דירה בחיפה"), "f1"), "hook-secret"); await wait(150);
 assert.match(sent[0][1], /תקלה/);
