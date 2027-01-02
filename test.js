@@ -69,6 +69,8 @@ assert.ok(s.runTool(gst, "search_investors", { text: "משה" }, {}).error); ass
   assert.equal(sent.length, n0 + 1); assert.equal(sent.at(-1)[0], "972521234567@c.us"); assert.match(sent.at(-1)[1], /שלום תידר/); assert.match(sent.at(-1)[1], /דני/); assert.doesNotMatch(sent.at(-1)[1], /אוהד|u1/);
   assert.equal(ups.length, 1); assert.equal(ups[0][0], "972521234567@c.us"); assert.equal(ups[0][2], "application/pdf"); assert.equal(files.length, 1); // video yes, documents only on request
   assert.equal(s.runTool(u1, "send_deal", { deal_id: "d1", to_phone: "0521234567", with_documents: true }, ctx).sent.length, 3); await wait(30); assert.equal(files.length, 3);
+  { const sf = s.io.sendFile; sent.length = 0; s.io.sendFile = async (c, u, n, cap) => { if (!/\.mp4$|סרטון/.test(n || "") && cap === "") throw new Error("asset 400"); return sf(c, u, n, cap); }; // one document that fails does not stop the rest, and the sender is told
+    s.runTool(u1, "send_deal", { deal_id: "d1", to_phone: "0521234567", with_documents: true }, ctx); await wait(30); assert.ok(sent.some((x) => x[0] === ctx.chatId && /לא יצאו/.test(x[1]))); assert.ok(!sent.some((x) => /נעצרה/.test(x[1]))); s.io.sendFile = sf; }
   assert.ok(s.runTool(u1, "send_deal", { deal_id: "d3", to_phone: "0521234567" }, ctx).error); // someone else's unapproved deal
   assert.ok(s.runTool(u1, "send_room_link", { to_phone: "0521234567" }, ctx).error); u1.room = "https://site.example/#s-abc";
   assert.ok(s.runTool(u1, "send_room_link", { to_phone: "0521234567", to_name: "תידר" }, ctx).ok); await wait(20); assert.match(sent.at(-1)[1], /site\.example\/#s-abc/);
@@ -254,6 +256,14 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
   const sd = s.snapshot.deals[0]; assert.equal(sd.clientLink, "https://site.example/#c-tok"); assert.equal(sd.docFiles[0].name, "נסח טאבו.pdf"); assert.match(sd.videos[0].url, /assets\/b{32}$/); assert.equal(s.snapshot.assetHeaders.apikey, "pk");
   assert.deepEqual(sent, [["972501112233@c.us", "נמצאה התאמה"]]); assert.deepEqual(rpc.find((x) => x[0] === "bot_match_notify")[1], { tok: "bot-secret", match_id: "d1__i1", side: "deal", status: "sent", err: "" });
   await s.syncNow(); assert.equal(sent.length, 1); // the match message is not repeated
+  // a document is members only: the bot opens it with its key and reads it again; a file the site refuses stays an error
+  { const mock = globalThis.fetch, url = sd.docFiles[0].url, open = new Set(); let tickets = 0, refuse = false; s.state.ctypes = {};
+    globalThis.fetch = async (u, o = {}) => { u = String(u); if (u.endsWith("/rpc/bot_read_ticket")) { const a = JSON.parse(o.body); assert.equal(a.tok, "bot-secret"); tickets++; if (refuse) return new Response(JSON.stringify({ message: "no" }), { status: 400 }); open.add(a.asset); return new Response("true"); }
+      if (u.includes("/storage/") && o.method !== "POST" && !open.has(u.split("/").pop())) return new Response("{}", { status: 400 });
+      if (u.includes("/storage/") && o.method !== "POST" && o.method !== "HEAD") return new Response("PDF", { headers: { "content-type": "application/pdf" } }); return mock(u, o); };
+    assert.equal((await s.io.fetchAsset(url)).mime, "application/pdf"); assert.equal(tickets, 1);
+    open.clear(); await s.syncNow(); assert.equal(s.snapshot.deals[0].docFiles.length, 1); assert.equal(tickets, 2);
+    open.clear(); refuse = true; await assert.rejects(s.io.fetchAsset(url), /asset 400/); await assert.rejects(s.io.fetchAsset("https://other.example/" + "a".repeat(32))); assert.equal(tickets, 3); globalThis.fetch = mock; }
   // the bridge's snapshot now only brings scores
   await post("/bridge/snapshot", { profiles: [], deals: [{ id: "d1", score: 90, scores: { ur: 10, pr: 90, cf: 50 } }] }, "bridge-secret"); assert.equal(s.snapshot.deals[0].score, 90); assert.equal(s.snapshot.profiles.length, 2);
   // a new deal with a photo and a video, then a document on an existing deal

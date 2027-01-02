@@ -109,7 +109,9 @@ export const io = {
   },
   async fetchAsset(url) { // a file from the site's storage; the headers come with the snapshot
     const u = new URL(url); if (u.protocol !== "https:") throw new Error("bad file url");
-    const r = await fetch(u, { headers: snapshot.assetHeaders || {} }); if (!r.ok) throw new Error("asset " + r.status);
+    const get = () => fetch(u, { headers: snapshot.assetHeaders || {} }); let r = await get();
+    if (!r.ok && await sb.openDoc(u)) r = await get(); // a document: members only, so the bot asks for it with its own key
+    if (!r.ok) throw new Error("asset " + r.status);
     if (+r.headers.get("content-length") > MAX_VIDEO) throw new Error("too_big");
     const buf = Buffer.from(await r.arrayBuffer()); if (buf.length > MAX_VIDEO) throw new Error("too_big");
     return { buf, mime: r.headers.get("content-type") || "application/octet-stream" };
@@ -391,8 +393,9 @@ function runTool0(b, name, a, ctx) {
       await io.send(chat, `${hi}\nמצורפים פרטי העסקה ב${title}: תוכנית עסקית ואנליזה${vids.length ? ", וסרטון של הנכס" : ""}${docs.length ? ", ומסמכי הנכס" : ""}.${d.clientLink ? `\n\nדף העסקה לצפייה:\n${d.clientLink}` : ""}\nלכל שאלה אני זמין.\n\n${sign}`);
       step = "קובץ ה־PDF"; await io.sendUpload(chat, fs.readFileSync(pdf), "application/pdf", `${title || "עסקה"} - תוכנית עסקית ואנליזה.pdf`, "");
       step = "הסרטון"; for (const [i, v] of vids.entries()) await io.sendFile(chat, v.url, v.name || `video-${i + 1}.mp4`, title);
-      step = "מסמכי הנכס"; for (const f of docs) await io.sendFile(chat, f.url, f.name || "מסמך", "");
-      note("send_deal done", `${d.id} pdf${vids.length ? " +" + vids.length + " videos" : ""}${docs.length ? " +" + docs.length + " docs" : ""}${d.clientLink ? " +link" : ""}`);
+      step = "מסמכי הנכס"; const missed = []; for (const f of docs) await io.sendFile(chat, f.url, f.name || "מסמך", "").catch((e) => { missed.push(f.name || "מסמך"); note("document send failed", e.message); });
+      note("send_deal done", `${d.id} pdf${vids.length ? " +" + vids.length + " videos" : ""}${docs.length ? " +" + (docs.length - missed.length) + "/" + docs.length + " docs" : ""}${d.clientLink ? " +link" : ""}`);
+      if (missed.length) await io.send(ctx.chatId, `העסקה נשלחה לנמען, אבל המסמכים האלה לא יצאו: ${missed.join(", ")}. אפשר לשלוח אותם ידנית מהאפליקציה.`).catch(() => {});
     }).catch(fail);
     chains.set("file:" + chat, run);
     return { ok: true, sent_to: to, deal: title, sent: [...(d.clientLink ? ["קישור לדף העסקה"] : []), "תוכנית עסקית ואנליזה (PDF)", ...(vids.length ? [`${vids.length} סרטונים`] : []), ...(docs.length ? [`${docs.length} מסמכים`] : [])], note: (d.incomplete || (d.review || "ok") !== "ok") ? "שים לב: העסקה עדיין טיוטה שלא אושרה." : undefined };
@@ -693,6 +696,7 @@ let direct = readJson(directFile, null), lastSync = 0, syncErr = "";
 const SETTLE_MS = env.SETTLE_MS ? +env.SETTLE_MS : 90e3; // a saved item waits this long for a correction before it goes in
 const DOC_KINDS = ["tabu", "condo", "lease", "arnona", "permit", "danger"], DOC_NAMES = { tabu: "נסח טאבו", condo: "תשריט בית משותף", lease: "חוזה שכירות", arnona: "מחזיק ארנונה", permit: "גרמושקה והיתר", danger: "אישור מבנה מסוכן" };
 const ASSET = /^[0-9a-f]{32}$/, EXT = { "application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp" };
+const ctMiss = {};
 export const directOn = () => !!(direct && direct.url && direct.tok);
 export const sb = {
   async rpc(fn, args) {
@@ -706,7 +710,15 @@ export const sb = {
     const r = await fetch(`${direct.url}/storage/v1/object/assets/${name}`, { method: "POST", headers: { apikey: direct.apikey, authorization: "Bearer " + direct.apikey, "content-type": mime || "application/octet-stream" }, body: buf, signal: AbortSignal.timeout(170e3) });
     if (!r.ok) throw new Error("upload " + r.status); return name;
   },
-  async ctype(id) { const r = await fetch(`${direct.url}/storage/v1/object/authenticated/assets/${id}`, { method: "HEAD", headers: { apikey: direct.apikey }, signal: AbortSignal.timeout(15e3) }); return r.ok ? String(r.headers.get("content-type") || "").split(";")[0].trim() : ""; },
+  async openDoc(url) { // opens one stored file for a short read; false when the file is not the site's or the site refused
+    const u = new URL(url), id = u.pathname.split("/").pop(); if (!directOn() || u.origin !== direct.url || !ASSET.test(id)) return false;
+    try { return (await sb.rpc("bot_read_ticket", { asset: id })) === true; } catch (e) { note("read ticket error", e.message); return false; }
+  },
+  async ctype(id) { // the file's type, or "" when it can't be read
+    const url = `${direct.url}/storage/v1/object/authenticated/assets/${id}`, head = () => fetch(url, { method: "HEAD", headers: { apikey: direct.apikey }, signal: AbortSignal.timeout(15e3) });
+    let r = await head(); if (!r.ok && await sb.openDoc(url)) r = await head();
+    return r.ok ? String(r.headers.get("content-type") || "").split(";")[0].trim() : "";
+  },
 };
 const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "" && !(typeof v === "number" && isNaN(v))));
 const local0 = (p) => { const d = normPhone(p); return d.startsWith("972") ? "0" + d.slice(3) : d; };
@@ -784,7 +796,7 @@ export async function syncNow() { // the bot's copy of the site: people, deals, 
     for (const d of bs.deals) {
       const docFiles = [];
       for (const [k, v] of Object.entries(d.docs && typeof d.docs === "object" ? d.docs : {})) { if (typeof v !== "string" || !ASSET.test(v)) continue;
-        if (ct[v] === undefined && budget > 0) { budget--; try { ct[v] = await sb.ctype(v); } catch { /* next round */ } }
+        if (!ct[v] && !(ctMiss[v] > Date.now() - 36e5) && budget > 0) { budget--; try { const t = await sb.ctype(v); if (t) ct[v] = t; else ctMiss[v] = Date.now(); } catch { /* next round */ } } // a file that could not be read is tried again after an hour
         if (EXT[ct[v]]) docFiles.push({ url: file(v), name: (DOC_NAMES[k] || "מסמך") + EXT[ct[v]] }); }
       if (!links[d.id] && d.ownerId && budget > 0) { budget--; try { const u = await sb.rpc("bot_share_link", { uid: d.ownerId, deal_id: d.id }); if (typeof u === "string" && u.startsWith("https://")) links[d.id] = u; } catch { /* no link for this deal */ } }
       deals.push({ id: d.id, ownerId: d.ownerId, address: d.address || "", city: d.city || "", price: d.price, kind: d.kind, summary: String(d.summary || "").slice(0, 200), flow: d.flow, watch: !!d.watch, incomplete: !!d.incomplete, review: d.review || "ok", status: d.status, createdAt: d.createdAt,
