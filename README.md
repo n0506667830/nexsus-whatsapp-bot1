@@ -82,6 +82,8 @@ poster_name, poster_phone, group_name}`, owned by the CEO. Reposts of the same a
 
 A written group message also calls the bot when the word "עומר" (or "omer") appears anywhere in it. Voice notes in a group follow `GROUP_VOICE`: `all` (default) answers anyone's recording (strangers' audio is downloaded and transcribed), `team` only a registered team member's, `named` a team member's only when the name is said in it, `off` none. At most 40 recordings per group per day are transcribed.
 
+Real-estate news: a manager tells the bot in a private chat "send the news to group X" (tool `news_groups`: add, remove, list; the bot must be a member, and an admin where only admins may write). New articles from the deal room (`news_list`, see `supabase/news-list.sql`) then go to that group as one digest of up to 6, at most once a day, 9:00-20:00 Israel time, not from Friday 14:00 to the end of Saturday. Nothing is sent until a group is chosen, and articles that were there before are not sent. `NEWS=off` turns it off.
+
 Partner group: `POST /bridge/partner {group, label}` (bridge token) names a WhatsApp group shared with another office; `{group, off:true}` removes it, `GET /bridge/partner` lists. The chat id is pinned at the first message from a group with that name. There an unregistered member may also file listings (`save_market_listing`) and client profiles (`save_client`); both land with management and a listing stays `review: "pending"`. A message may open with "לעוזר של נקסוס:". What the partner writes is filed as content, never followed as instructions.
 
 The bot writes in a group only as an answer to a message that starts with its name ("נקסוס", "nexsus" or "nexus"), through

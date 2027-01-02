@@ -20,6 +20,7 @@ export const CFG = {
   fallbacks: env.CLAUDE_FALLBACKS !== "off",
   openAccess: env.OPEN_ACCESS !== "off", // any phone may submit and see published deals
   groups: env.GROUPS !== "off", // listen silently in WhatsApp groups for listings inside urban-renewal compounds
+  news: env.NEWS !== "off", // real-estate news digest to the groups a manager chose
   groupChat: env.GROUP_CHAT !== "off", // answer in a group, only a message that starts with the bot's name
   groupVoice: ["team", "named", "all", "off"].includes(env.GROUP_VOICE) ? env.GROUP_VOICE : "all", // whose group voice notes are answered (all = anyone's, nadav's choice 2026-12-13)
   groupModel: env.GROUP_MODEL || "claude-haiku-5-5",
@@ -69,6 +70,11 @@ const groupTools = (b) => (b.guest ? (b.partner ? PARTNER_TOOLS : GROUP_GUEST_TO
 // A partner group is a WhatsApp group the office shares with another office. It is named through POST /bridge/partner; the chat id is pinned at the first message from a group with that name.
 export const groupList = { list: [], at: 0 };
 export async function refreshGroups() { try { groupList.list = await io.groups(); groupList.at = Date.now(); return true; } catch (e) { note("groups list error", e?.message || e); return false; } }
+function knownGroups() { // groups the bot is in (Green API contacts) plus groups it has heard from
+  const byId = new Map((groupList.list || []).map((g) => [g.chatId, g.name || ""]));
+  for (const [id, g] of Object.entries(state.groupsSeen || {})) if (!byId.get(id)) byId.set(id, g.name || "");
+  return [...byId].map(([chatId, name]) => ({ chatId, name }));
+}
 export function partnerOf(m) {
   const L = (state.partners ||= []); let e = L.find((x) => x.chatId === m.chatId);
   if (!e && m.groupName) { e = L.find((x) => !x.chatId && x.name === m.groupName); if (e) { e.chatId = m.chatId; save(); } }
@@ -94,6 +100,11 @@ export const io = {
   async sendGroup(chatId, message, quotedMessageId) { // the one way to write in a group: a text answer to a message that addressed the bot by name
     if (!CFG.groupChat || !String(chatId).endsWith("@g.us")) throw new Error("refusing to send to this chat");
     const r = await fetch(greenPath("sendMessage"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, message, ...(quotedMessageId ? { quotedMessageId } : {}) }) });
+    if (!r.ok) throw new Error("green send " + r.status);
+  },
+  async sendNews(chatId, message) { // the news digest: a plain message, only to a group a manager chose with news_groups
+    if (!CFG.news || !(state.newsGroups || []).some((g) => g.chatId === chatId) || !String(chatId).endsWith("@g.us")) throw new Error("refusing to send to this chat");
+    const r = await fetch(greenPath("sendMessage"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatId, message }) });
     if (!r.ok) throw new Error("green send " + r.status);
   },
   async fetchAsset(url) { // a file from the site's storage; the headers come with the snapshot
@@ -192,6 +203,8 @@ export const TOOLS = [
   { name: "find_matches", description: "Deals that match one of the sender's investors, from the deal room's own matching engine.",
     input_schema: S({ investor: str("Investor alias or part of it") }, ["investor"]) },
   { name: "list_groups", description: "The WhatsApp groups the bot's number is in, and what it does in each. Management only, private chat only.", input_schema: S({}) },
+  { name: "news_groups", description: "Which WhatsApp groups get the office's real-estate news digest. Management only, private chat only. action add: from now on new articles are posted there automatically, where everyone in the group reads them; only when the sender clearly asked for the news in that group. remove stops it. list shows the current groups.",
+    input_schema: S({ action: { type: "string", enum: ["add", "remove", "list"] }, group: str("Group name, as list_groups shows it") }, ["action"]) },
   { name: "list_my_whatsapp_items", description: "What the sender saved through WhatsApp recently and whether it already entered the deal room.", input_schema: S({}) },
   { name: "message_teammate", description: "Send a WhatsApp message or a task to ONE registered team member, by name, in the sender's name: now, or at a given local time. Only for people on the team; for anyone outside use send_deal or send_room_link.",
     input_schema: S({ to_name: str("Team member's name"), text: str("The message or task in Hebrew, complete enough to act on without this chat"), when: str("Optional local time (Asia/Jerusalem), format YYYY-MM-DD HH:MM. Empty = now") }, ["to_name", "text"]) },
@@ -397,6 +410,19 @@ function runTool0(b, name, a, ctx) {
       return { name: nm || "(ללא שם)", role: pt ? `קבוצת שותפים (${pt.label}): קולט מהם נכסים ופרופילי לקוחות לאישור ההנהלה` : "קורא מודעות, ועונה כשפונים אליו בשם או בהקלטה", last_message: sn ? new Date(sn.last).toLocaleString("he-IL", { timeZone: "Asia/Jerusalem", dateStyle: "short", timeStyle: "short" }) : "לא נראתה הודעה מאז שהמעקב התחיל" }; });
     return { total: groups.length, groups: groups.slice(0, 80), source: groupList.at ? "רשימת הקבוצות מווטסאפ" : "רק קבוצות שנראתה בהן הודעה (הרשימה המלאה מווטסאפ לא זמינה כרגע)", listening: CFG.groups, answering: CFG.groupChat };
   }
+  if (name === "news_groups") {
+    if (!isMgmt(b)) return { error: "רק ההנהלה קובעת לאן נשלחות החדשות" };
+    const L = (state.newsGroups ||= []), q = String(a.group || "").trim(), when = "כתבות חדשות נשלחות בהודעה אחת, עד פעם ביום, בין 9:00 ל-20:00, לא משישי אחר הצהריים ועד מוצאי שבת";
+    if (a.action === "list") return { groups: L.map((g) => g.name), when };
+    if (!q) return { error: "חסר שם קבוצה" };
+    const pick = (A) => { const exact = A.filter((g) => g.name === q); return exact.length ? exact : A.filter((g) => hasWords(g.name || "", q)); };
+    const hit = pick(a.action === "remove" ? L : knownGroups());
+    if (hit.length !== 1) return { error: hit.length ? "יש כמה קבוצות מתאימות, צריך שם מדויק" : "לא מצאתי קבוצה כזו. הבוט חייב להיות חבר בקבוצה", groups: hit.map((g) => g.name).slice(0, 10) };
+    const g = hit[0];
+    if (a.action === "remove") { state.newsGroups = L.filter((x) => x.chatId !== g.chatId); save(); return { ok: true, removed: g.name }; }
+    if (!L.some((x) => x.chatId === g.chatId)) { L.push({ chatId: g.chatId, name: g.name, since: Date.now(), sent: [], day: "" }); save(); }
+    return { ok: true, group: g.name, when, note: "רק כתבות שייכנסו מעכשיו. אם רק מנהלים יכולים לכתוב בקבוצה, המספר של הבוט חייב להיות מנהל בה" };
+  }
   if (name === "list_my_whatsapp_items") {
     return { items: state.inbox.filter((x) => (x.by || x.uid) === b.uid).slice(-10).map((x) => ({ id: x.id, type: x.type, title: x.data.address || x.data.name || x.data.dealId || x.data.invId, status: x.status === "new" ? "ממתין להעברה" : x.status === "done" ? "נכנס לאפליקציה" : "נכשל: " + (x.error || "") })) };
   }
@@ -420,7 +446,7 @@ function runTool0(b, name, a, ctx) {
 
 // ---------- Claude ----------
 const SYSTEM = `You are the WhatsApp assistant of NEXSUS CAPITAL's deal room, a real-estate investment office in Israel. Brokers on the team write to you from the field, in Hebrew, by text, voice note (already transcribed for you) or photo/document, and you carry out their request in the deal room through your tools.
-When a manager asks in a private chat which WhatsApp groups you are in, call list_groups and answer with the names and what you do in each.
+When a manager asks in a private chat which WhatsApp groups you are in, call list_groups and answer with the names and what you do in each. When a manager asks to send the real-estate news to a group, or to stop, use news_groups: take the exact name from list_groups, and if no group clearly fits, ask which one.
 HONESTY RULE (above everything else): never say that something was saved, added, updated, sent or scheduled unless you called the tool for it in THIS turn and it returned ok. Earlier assistant turns end with a line in square brackets "[רישום מערכת: …]" written by the system: it is the only truth about what was really done then. If it says no action was done, the item was NOT saved even if the text above it says so: tell the user plainly and do it now. Never write such a bracket line yourself. When the user sends several properties, call the save tool once per property, in the same turn, before answering.
 
 How to work:
@@ -791,6 +817,34 @@ export async function tick() {
   state.reminders = state.reminders.filter((r) => r.at > Date.now()); save();
   for (const r of due) await io.send(r.chatId, r.plain ? r.text : "⏰ תזכורת: " + r.text).catch((e) => { console.error(e.message); if (r.from) io.send(r.from, `ההודעה המתוזמנת ל${r.toName} לא נשלחה.`).catch(() => {}); });
 }
+
+// ---------- real-estate news to groups ----------
+const NEWS_MAX = 6, newsSeen = {};
+export function newsText(items) {
+  const cut = (t, n) => { t = String(t || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n).replace(/\s\S*$/, "") + "…" : t; };
+  return ["*חדשות הנדל״ן* 🏙️", ...items.map((n) => [`*${cut(n.title, 140).replace(/\*/g, "")}*`, cut(n.summary, 350), /^https?:\/\//.test(n.url || "") ? n.url : ""].filter(Boolean).join("\n"))].join("\n\n");
+}
+export function newsOpen(now = Date.now()) { // 9:00-20:00 Israel time, not from Friday 14:00 to the end of Saturday
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Jerusalem", weekday: "short", hour: "2-digit", hourCycle: "h23" }).formatToParts(now).map((x) => [x.type, x.value])), h = +p.hour;
+  return h >= 9 && h < 20 && p.weekday !== "Sat" && !(p.weekday === "Fri" && h >= 14);
+}
+let newsBusy = false;
+export async function newsTick(now = Date.now()) {
+  const groups = state.newsGroups || []; if (newsBusy || !CFG.news || !groups.length || !directOn() || !newsOpen(now)) return;
+  const day = new Date(now).toLocaleDateString("sv-SE", { timeZone: "Asia/Jerusalem" }), open = groups.filter((g) => g.day !== day && !(g.retryAt > now)); if (!open.length) return;
+  newsBusy = true;
+  try {
+    const all = await sb.rpc("news_list", {}); if (!Array.isArray(all)) return;
+    for (const g of open) {
+      const fresh = all.filter((n) => n.id && n.title && +n.added > g.since && !g.sent.includes(n.id) && Date.parse(n.date) > now - 21 * 864e5).sort((x, y) => String(y.date).localeCompare(String(x.date)));
+      const key = fresh.map((n) => n.id).sort().join(); if (!key) continue;
+      if (newsSeen[g.chatId] !== key) { newsSeen[g.chatId] = key; continue; } // articles are still coming in: wait for a quiet round
+      const batch = fresh.slice(0, NEWS_MAX);
+      try { await io.sendNews(g.chatId, newsText(batch)); g.day = day; g.sent = [...g.sent, ...batch.map((n) => n.id)].slice(-300); save(); note("news sent", `${g.name} ${batch.length}`); }
+      catch (e) { g.retryAt = now + 36e5; save(); note("news error", `${g.name} ${e.message}`); }
+    }
+  } catch (e) { note("news list error", e.message); } finally { newsBusy = false; }
+}
 function cleanup() {
   const old = Date.now() - 7 * 864e5, keep = new Set(state.inbox.filter((x) => x.status === "new").flatMap((x) => x.media));
   for (const [id, m] of Object.entries(state.media)) if (!keep.has(id) && m.at < old) { delete state.media[id]; fs.rmSync(path.join(CFG.dataDir, "media", id), { force: true }); }
@@ -888,6 +942,7 @@ export function start() {
   if (env.PUBLIC_URL) pointWebhook().catch((e) => console.error("webhook setup failed, set it by hand in Green API:", e.message));
   setInterval(() => tick().catch(() => {}), 30e3); setInterval(cleanup, 6 * 36e5);
   setInterval(() => flush().catch((e) => console.error("flush", e.message)), 20e3); setInterval(() => syncNow().catch(() => {}), 60e3);
+  setInterval(() => newsTick().catch(() => {}), 10 * 60e3);
   refreshGroups(); setInterval(refreshGroups, 10 * 60e3);
   http.createServer(handle).listen(CFG.port, () => console.log("nexsus whatsapp bot on :" + CFG.port));
 }
