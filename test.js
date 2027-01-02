@@ -330,6 +330,23 @@ s.state.reminders[0].at = Date.now() - 1; sent.length = 0; await s.tick(); asser
   assert.ok(s.runTool({ uid: "u1", guest: true, phone: "972529998877", inGroup: false }, "save_market_listing", { address: "א 1", city: "חיפה" }, { chatId: "x" }).error);
   assert.equal((await (await post("/bridge/partner", { group: "משרד משותף", off: true }, "bridge-secret")).json()).partners.length, 0);
   for (const x of s.state.inbox) if (x.status === "new") x.status = "done"; delete s.io.sendGroup; calls.length = 0; sent.length = 0; }
+// a log group: its messages are kept for the office, the bot stays silent there
+{ const b = { uid: "u9", rank: "מנכ״ל", guest: false }, run = (x) => s.runTool(b, "log_groups", x, { chatId: "x" }), G = "120363888@g.us", grp = [], dl = s.io.download, cl = s.io.claude.messages.create, sg = s.io.sendGroup;
+  s.state.groupsSeen[G] = { name: "ניהול בית", last: Date.now(), n: 1 }; s.io.sendGroup = async (...x) => { grp.push(x); };
+  assert.ok(s.runTool({ uid: "u1", rank: "ברוקר", guest: false }, "log_groups", { action: "add", group: "ניהול בית" }, { chatId: "x" }).error); assert.ok(run({ action: "add", group: "אחרת לגמרי" }).error);
+  const msg = (id, extra) => ({ id, chatId: G, group: true, groupName: "ניהול בית", senderName: "מיכל", phone: "972500000009", type: "textMessage", text: "", file: null, ...extra });
+  assert.notEqual(s.onIncoming(msg("lg0", { text: "ניקיון 260" })), "group-log"); assert.equal(run({ action: "add", group: "ניהול בית" }).ok, true);
+  assert.equal(s.onIncoming(msg("lg1", { text: "נקסוס ניקיון 260 ש״ח" })), "group-log");
+  s.io.download = async () => Buffer.from("x"); s.io.claude.messages.create = async () => ({ content: [{ type: "text", text: "סופר, 42.50 ש״ח" }] });
+  s.onIncoming(msg("lg2", { type: "imageMessage", text: "קניות", file: { url: "https://x.example/a", mime: "image/jpeg", name: "" } })); await wait(30);
+  s.io.download = async () => { throw new Error("gone"); }; s.onIncoming(msg("lg3", { type: "imageMessage", file: { url: "https://x.example/b", mime: "image/jpeg", name: "" } })); await wait(30);
+  assert.deepEqual(s.state.glog.map((x) => [x.body, x.extra]), [["נקסוס ניקיון 260 ש״ח", ""], ["קניות", "סופר, 42.50 ש״ח"], ["", "[קובץ שלא נקרא]"]]); assert.equal(grp.length, 0);
+  const rf = globalThis.fetch, put = []; let bad = true;
+  globalThis.fetch = async (u, o) => { u = String(u); if (u.includes("/rpc/group_log_put")) { if (bad) return new Response("{}", { status: 400 }); put.push(...JSON.parse(o.body).items); return new Response("3"); } return u.includes(".supabase.co") ? new Response("{}", { status: 400 }) : rf(u, o); };
+  await post("/bridge/direct", { url: "https://proj.supabase.co", apikey: "pk", tok: "bot-secret" }, "bridge-secret");
+  assert.equal(await s.flushLog(), 0); assert.equal(s.state.glog.length, 3); bad = false; assert.equal(await s.flushLog(), 3); assert.equal(s.state.glog.length, 0); assert.equal(put[0].id, "lg1");
+  await post("/bridge/direct", {}, "bridge-secret"); globalThis.fetch = rf; assert.equal(run({ action: "remove", group: "ניהול בית" }).ok, true); assert.notEqual(s.onIncoming(msg("lg4", { text: "שלום" })), "group-log");
+  s.io.download = dl; s.io.claude.messages.create = cl; if (sg) s.io.sendGroup = sg; delete s.state.groupsSeen[G]; }
 // real-estate news: only groups a manager chose, only new articles, one digest a day, daytime only
 { const b = { uid: "u9", rank: "מנכ״ל", guest: false }, run = (a) => s.runTool(b, "news_groups", a, { chatId: "x" });
   s.state.groupsSeen["120363777@g.us"] = { name: "Nexsus צוות", last: Date.now(), n: 1 };
